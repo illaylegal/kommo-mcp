@@ -69,7 +69,7 @@ or accept that a restart forgets them). Offboarding = remove the person from the
    MCP_STAFF_FILE=/etc/kommo-mcp/staff.json
    MCP_TRUST_PROXY=1
    ```
-5. Run behind a TLS reverse proxy that forwards `https://mcp.example.com` to the server on
+5. Run behind a TLS reverse proxy (nginx example: [`nginx.conf.example`](nginx.conf.example)) that forwards `https://mcp.example.com` to the server on
    `127.0.0.1:3001`. claude.ai connectors call from Anthropic's egress range
    (`160.79.104.0/21`), so the endpoint must be reachable from there.
 
