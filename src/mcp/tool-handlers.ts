@@ -10,10 +10,11 @@ import {
 } from '../kommo-api.js';
 import { handleAskKommo } from '../ask-kommo.js';
 import type { McpToolResult } from './types.js';
+import { compactDefinitions, readableCustomFields } from './custom-fields.js';
 
 function textResult(data: unknown): McpToolResult {
   return {
-    content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+    content: [{ type: 'text', text: JSON.stringify(readableCustomFields(data), null, 2) }],
   };
 }
 
@@ -34,6 +35,19 @@ export async function executeTool(
   args: Record<string, unknown> | undefined,
 ): Promise<McpToolResult> {
   switch (name) {
+    case 'get_custom_fields': {
+      const requested = args?.entity_type;
+      const types: KommoEntityType[] = isEntityType(requested)
+        ? [requested]
+        : ['leads', 'contacts', 'companies'];
+      const entries = await Promise.all(
+        types.map(
+          async (type) => [type, compactDefinitions(await kommoAPI.getCustomFields(type))] as const,
+        ),
+      );
+      return textResult(Object.fromEntries(entries));
+    }
+
     case 'get_account':
       return textResult(await kommoAPI.getAccount());
 

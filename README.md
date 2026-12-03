@@ -408,6 +408,18 @@ Sugestões rápidas:
 - Rode `npm run typecheck`, `npm run lint`, `npm test`,
   `npm run format:check` e `npm run audit:prod` antes de enviar.
 
+## Convenções da empresa (domain notes)
+
+Campos personalizados de leads, contatos e empresas aparecem nos resultados como `custom_fields`
+(chave = nome do campo nesta conta); a tool `get_custom_fields` lista definições, tipos e opções.
+
+Defina em texto o que cada pipeline e etapa significa para a sua empresa (por exemplo
+"processamento", "vendas", "agendamentos") e o vocabulário interno. Aponte
+`KOMMO_DOMAIN_NOTES_FILE` para um arquivo Markdown (modelo: `domain-notes.example.md`).
+O texto é enviado a todo cliente MCP como `instructions` do servidor e fica disponível no
+resource `kommo://domain-notes`; edições valem sem reiniciar. É orientação para o modelo,
+não um filtro aplicado pelo servidor.
+
 ## Segurança
 
 Acesso restrito à equipe com login Google Workspace e um token Kommo por pessoa: veja [docs/OAUTH.md](docs/OAUTH.md).

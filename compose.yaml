@@ -19,9 +19,14 @@ services:
       MCP_STAFF_FILE: /run/secrets/staff.json
       # nginx on the host is the single trusted hop that sets X-Forwarded-For.
       MCP_TRUST_PROXY: '1'
+      KOMMO_DOMAIN_NOTES_FILE: /etc/kommo-mcp/domain-notes.md
     secrets:
       - source: staff
         target: staff.json
+    configs:
+      # Company conventions sent to every client; edits apply without restart.
+      - source: domain_notes
+        target: /etc/kommo-mcp/domain-notes.md
     ports:
       # Only nginx on this host can reach it. Change the host port if taken.
       - '127.0.0.1:${KOMMO_MCP_PORT:-4343}:3001'
@@ -43,3 +48,7 @@ services:
 secrets:
   staff:
     file: ${KOMMO_MCP_STAFF_FILE:-./staff.json}
+
+configs:
+  domain_notes:
+    file: ${KOMMO_MCP_DOMAIN_NOTES_FILE:-./domain-notes.md}

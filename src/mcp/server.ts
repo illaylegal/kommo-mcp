@@ -7,12 +7,15 @@ import { executeTool } from './tool-handlers.js';
 import { MCP_RESOURCES, readResource } from './resources.js';
 import { MCP_PROMPTS, getPromptMessages } from './prompts.js';
 import type { StaffPrincipal } from '../auth/oauth.js';
+import { buildInstructions } from '../domain-notes.js';
 
 export interface KommoMcpServerOptions {
   /** Authenticated staff member (HTTP + OAuth). Undefined for stdio / static-token mode. */
   principal?: StaffPrincipal;
   /** Structured audit sink; receives metadata only, never CRM payloads or tokens. */
   audit?: (event: Record<string, unknown>) => void;
+  /** Deployment domain notes (KOMMO_DOMAIN_NOTES_FILE); sent as instructions + resource. */
+  domainNotes?: string;
 }
 
 /** Numeric identifiers only, so the audit trail never copies CRM content. */
@@ -77,12 +80,32 @@ export function createKommoMcpServer(
   kommoAPI: KommoAPI,
   options: KommoMcpServerOptions = {},
 ): McpServer {
-  const { principal, audit } = options;
-  const server = new McpServer({
-    name: 'kommo-mcp-server',
-    version: '3.0.0',
-    description: 'MCP Server for Kommo CRM integration',
-  });
+  const { principal, audit, domainNotes } = options;
+  const instructions = buildInstructions(domainNotes ?? '');
+  const server = new McpServer(
+    {
+      name: 'kommo-mcp-server',
+      version: '3.0.0',
+      description: 'MCP Server for Kommo CRM integration',
+    },
+    instructions ? { instructions } : undefined,
+  );
+
+  if (domainNotes) {
+    server.registerResource(
+      'Deployment domain notes',
+      'kommo://domain-notes',
+      {
+        title: 'Deployment domain notes',
+        description:
+          'How this company interprets its Kommo account: pipeline/stage categories and vocabulary.',
+        mimeType: 'text/markdown',
+      },
+      async (uri) => ({
+        contents: [{ uri: uri.href, mimeType: 'text/markdown', text: domainNotes }],
+      }),
+    );
+  }
 
   for (const tool of MCP_TOOLS) {
     const isWrite = WRITE_TOOLS.has(tool.name);

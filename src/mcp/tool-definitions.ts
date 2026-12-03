@@ -13,6 +13,19 @@ const paginationProperties = {
 
 export const MCP_TOOLS: McpToolDefinition[] = [
   {
+    name: 'get_custom_fields',
+    title: 'Campos personalizados',
+    description:
+      "List this Kommo account's custom field definitions (name, type, code, allowed options) for leads, contacts and/or companies. Entity results show these fields under custom_fields keyed by field name.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        entity_type: { ...entityTypeProperty, description: 'Omit to get all three' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'get_account',
     title: 'Informações da conta',
     description: 'Obter informações da conta Kommo',

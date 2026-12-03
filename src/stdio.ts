@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { KommoAPI } from './kommo-api.js';
+import { DomainNotes } from './domain-notes.js';
 import { createKommoMcpServer, writeConfirmationRequired } from './mcp/server.js';
 import { describeError, validateRuntimeConfig } from './http-streamable.js';
 
@@ -31,7 +32,13 @@ export function startStdioServer() {
     requestsPerSecond: Number(process.env.KOMMO_REQUESTS_PER_SECOND ?? 6),
   });
 
-  return serveStdio(() => createKommoMcpServer(kommoAPI), {
+  const domainNotes = process.env.KOMMO_DOMAIN_NOTES_FILE
+    ? new DomainNotes(process.env.KOMMO_DOMAIN_NOTES_FILE, (message) =>
+        console.warn(`[${new Date().toISOString()}] WARN: ${message}`),
+      )
+    : undefined;
+
+  return serveStdio(() => createKommoMcpServer(kommoAPI, { domainNotes: domainNotes?.get() }), {
     legacy: 'serve',
     onerror: (error) =>
       console.error(`[${new Date().toISOString()}] MCP stdio error: ${describeError(error)}`),

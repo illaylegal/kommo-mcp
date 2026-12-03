@@ -22,8 +22,8 @@ async function verifyDiscovery(url, createLeadCalls, versionNegotiation) {
       client.listPrompts(),
     ]);
 
-    assert.equal(tools.length, 33);
-    assert.equal(resources.length, 5);
+    assert.equal(tools.length, 34);
+    assert.equal(resources.length, 6);
     assert.equal(prompts.length, 4);
     assert.equal(tools.find((tool) => tool.name === 'get_leads')?.annotations?.readOnlyHint, true);
     assert.equal(

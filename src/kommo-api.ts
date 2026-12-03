@@ -149,6 +149,15 @@ export interface KommoCustomFieldValue {
   values?: Array<Record<string, unknown>>;
 }
 
+export interface KommoCustomFieldDefinition {
+  id: number;
+  name: string;
+  code: string | null;
+  type: string;
+  is_api_only?: boolean;
+  enums?: Array<{ id: number; value: string }>;
+}
+
 export interface KommoAccount {
   id: number;
   name: string;
@@ -416,6 +425,33 @@ export class KommoAPI {
       await new Promise((resolve) => setTimeout(resolve, retryAfterMs ?? backoffMs + jitterMs));
       return this.client.request(request);
     });
+  }
+
+  private customFieldsCache = new Map<
+    KommoEntityType,
+    { expiresAt: number; fields: KommoCustomFieldDefinition[] }
+  >();
+
+  /** Custom field definitions of this account (cached 10 min per client). */
+  async getCustomFields(entityType: KommoEntityType): Promise<KommoCustomFieldDefinition[]> {
+    const cached = this.customFieldsCache.get(entityType);
+    if (cached && cached.expiresAt > Date.now()) return cached.fields;
+    const fields: KommoCustomFieldDefinition[] = [];
+    for (let page = 1; page <= 20; page += 1) {
+      const response = await this.client.get(`/api/v4/${entityType}/custom_fields`, {
+        params: { limit: 250, page },
+      });
+      const data = response.data as
+        | {
+            _embedded?: { custom_fields?: KommoCustomFieldDefinition[] };
+            _links?: { next?: unknown };
+          }
+        | undefined;
+      fields.push(...(data?._embedded?.custom_fields ?? []));
+      if (!data?._links?.next) break;
+    }
+    this.customFieldsCache.set(entityType, { expiresAt: Date.now() + 10 * 60_000, fields });
+    return fields;
   }
 
   // Account methods

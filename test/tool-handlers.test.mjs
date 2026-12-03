@@ -221,6 +221,7 @@ test('Kommo API failures are propagated to the transport error boundary', async 
 
 test('every advertised tool has an executable handler', async () => {
   const validArguments = {
+    get_custom_fields: { entity_type: 'leads' },
     get_account: {},
     get_leads: {},
     get_lead: { id: 1 },
@@ -264,7 +265,7 @@ test('every advertised tool has an executable handler', async () => {
     {},
     {
       get(_target, property) {
-        if (property === 'getAllLeads') return async () => [];
+        if (property === 'getAllLeads' || property === 'getCustomFields') return async () => [];
         return async () => ({});
       },
     },
@@ -275,4 +276,71 @@ test('every advertised tool has an executable handler', async () => {
     const result = await executeTool(api, tool.name, validArguments[tool.name]);
     assert.equal(result.isError, undefined, `${tool.name} returned an error`);
   }
+});
+
+test('custom field values are returned keyed by field name', async () => {
+  const api = {
+    async getLead() {
+      return {
+        id: 1,
+        name: 'Expediente 42',
+        custom_fields_values: [
+          { field_id: 10, field_name: 'NIF', field_type: 'text', values: [{ value: 'X1234567' }] },
+          {
+            field_id: 11,
+            field_name: 'Servicio',
+            field_type: 'multiselect',
+            values: [
+              { value: 'Arraigo', enum_id: 5 },
+              { value: 'Nacionalidad', enum_id: 6 },
+            ],
+          },
+        ],
+        _embedded: {
+          contacts: [
+            {
+              id: 2,
+              custom_fields_values: [
+                {
+                  field_id: 20,
+                  field_name: 'Phone',
+                  field_type: 'multitext',
+                  values: [{ value: '+34 600 000 000', enum_code: 'WORK' }],
+                },
+              ],
+            },
+          ],
+        },
+      };
+    },
+  };
+  const result = await executeTool(api, 'get_lead', { id: 1 });
+  const lead = JSON.parse(result.content[0].text);
+  assert.equal(lead.custom_fields_values, undefined);
+  assert.deepEqual(lead.custom_fields, { NIF: 'X1234567', Servicio: ['Arraigo', 'Nacionalidad'] });
+  assert.deepEqual(lead._embedded.contacts[0].custom_fields, { Phone: '+34 600 000 000 (WORK)' });
+});
+
+test('get_custom_fields returns compact definitions per entity type', async () => {
+  const requested = [];
+  const api = {
+    async getCustomFields(type) {
+      requested.push(type);
+      return [
+        {
+          id: 11,
+          name: 'Servicio',
+          type: 'select',
+          code: null,
+          sort: 3,
+          enums: [{ id: 5, value: 'Arraigo', sort: 1 }],
+        },
+      ];
+    },
+  };
+  const all = JSON.parse((await executeTool(api, 'get_custom_fields', {})).content[0].text);
+  assert.deepEqual(requested, ['leads', 'contacts', 'companies']);
+  assert.deepEqual(all.leads, [
+    { id: 11, name: 'Servicio', type: 'select', options: [{ id: 5, value: 'Arraigo' }] },
+  ]);
 });

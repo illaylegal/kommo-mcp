@@ -8,6 +8,7 @@ import dotenv from 'dotenv';
 import { KommoAPI, type KommoConfig } from './kommo-api.js';
 import { OAuthService, loadOAuthConfig, type StaffPrincipal } from './auth/oauth.js';
 import { StaffRegistry } from './auth/staff-registry.js';
+import { DomainNotes } from './domain-notes.js';
 import { MCP_TOOLS } from './mcp/tool-definitions.js';
 import { MCP_RESOURCES } from './mcp/resources.js';
 import { MCP_PROMPTS } from './mcp/prompts.js';
@@ -40,6 +41,8 @@ interface AppOptions {
   oauth?: OAuthService | null;
   /** Builds the Kommo client for a staff token (tests inject fakes). */
   kommoFactory?: (accessToken: string) => KommoAPI;
+  /** Domain notes source; defaults to KOMMO_DOMAIN_NOTES_FILE when set. */
+  domainNotes?: { get(): string };
   /** Audit sink override; defaults to one JSON line per event on stderr. */
   audit?: (event: Record<string, unknown>) => void;
 }
@@ -241,6 +244,11 @@ export function createApp(options: AppOptions = {}) {
   const kommoAPI =
     options.kommoAPI ??
     new KommoAPI({ ...kommoConfig, accessToken: process.env.KOMMO_ACCESS_TOKEN || '' });
+  const domainNotes =
+    options.domainNotes ??
+    (process.env.KOMMO_DOMAIN_NOTES_FILE
+      ? new DomainNotes(process.env.KOMMO_DOMAIN_NOTES_FILE, logger.warn)
+      : undefined);
   // One Kommo client per staff token ("Agente de <Name>" integration).
   const staffClients = new Map<string, KommoAPI>();
   function kommoFor(principal: StaffPrincipal | undefined): KommoAPI {
@@ -315,7 +323,11 @@ export function createApp(options: AppOptions = {}) {
   const mcpHandler = createMcpHandler(
     ({ authInfo }) => {
       const principal = (authInfo?.extra as { principal?: StaffPrincipal } | undefined)?.principal;
-      return createKommoMcpServer(kommoFor(principal), { principal, audit: logger.audit });
+      return createKommoMcpServer(kommoFor(principal), {
+        principal,
+        audit: logger.audit,
+        domainNotes: domainNotes?.get(),
+      });
     },
     {
       legacy: 'stateless',
