@@ -16,3 +16,5 @@ Thumbs.db
 docs
 *.md
 !README.md
+staff.json
+*.staff.json

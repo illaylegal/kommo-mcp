@@ -1,0 +1,45 @@
+# Kommo MCP: docker compose up -d --build
+# See docs/OAUTH.md. Secrets stay on the host:
+#   .env        -> server configuration (chmod 600, git-ignored)
+#   staff.json  -> per-staff Kommo tokens (chmod 600, owned by UID 10001)
+name: kommo-mcp
+
+services:
+  kommo-mcp:
+    build: .
+    image: kommo-mcp:local
+    container_name: kommo-mcp
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Listen inside the container; the host side is bound to loopback below.
+      MCP_HOST: 0.0.0.0
+      PORT: '3001'
+      NODE_ENV: production
+      MCP_STAFF_FILE: /run/secrets/staff.json
+      # nginx on the host is the single trusted hop that sets X-Forwarded-For.
+      MCP_TRUST_PROXY: '1'
+    secrets:
+      - source: staff
+        target: staff.json
+    ports:
+      # Only nginx on this host can reach it. Change the host port if taken.
+      - '127.0.0.1:${KOMMO_MCP_PORT:-4343}:3001'
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 128
+    logging:
+      # stderr carries the per-user audit log; keep enough history and rotate.
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: '10'
+
+secrets:
+  staff:
+    file: ${KOMMO_MCP_STAFF_FILE:-./staff.json}
