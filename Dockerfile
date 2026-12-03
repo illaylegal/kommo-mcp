@@ -29,7 +29,8 @@ RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 
-RUN groupadd -r appuser && useradd -r -g appuser appuser \
+# Fixed UID/GID so host-mounted secrets (staff.json) can be chowned to 10001.
+RUN groupadd -r -g 10001 appuser && useradd -r -u 10001 -g appuser appuser \
     && chown -R appuser:appuser /app
 USER appuser
 

@@ -1,9 +1,10 @@
 # nginx in front of Kommo MCP (OAuth mode). Server runs with:
-#   MCP_HOST=127.0.0.1 PORT=3001 MCP_TRUST_PROXY=1 MCP_PUBLIC_URL=https://mcp.example.com
+#   compose.yaml (publishes 127.0.0.1:4343 -> 3001, sets MCP_TRUST_PROXY=1)
+#   and MCP_PUBLIC_URL=https://mcp.example.com in .env
 # TLS certificates: e.g. `certbot --nginx -d mcp.example.com`.
 
 upstream kommo_mcp {
-    server 127.0.0.1:3001;
+    server 127.0.0.1:4343;   # KOMMO_MCP_PORT in compose.yaml
     keepalive 16;
 }
 
@@ -51,7 +52,7 @@ server {
         proxy_pass http://kommo_mcp;
     }
 
-    # /health, /ready and /metrics stay internal (reach them on 127.0.0.1:3001).
+    # /health, /ready and /metrics stay internal (reach them on 127.0.0.1:4343).
     location / {
         return 404;
     }

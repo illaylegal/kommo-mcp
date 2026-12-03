@@ -66,12 +66,30 @@ or accept that a restart forgets them). Offboarding = remove the person from the
    GOOGLE_CLIENT_SECRET=…
    GOOGLE_WORKSPACE_DOMAINS=example.com
    MCP_OAUTH_SIGNING_SECRET=$(openssl rand -hex 32)
-   MCP_STAFF_FILE=/etc/kommo-mcp/staff.json
-   MCP_TRUST_PROXY=1
+   MCP_STAFF_FILE=/etc/kommo-mcp/staff.json   # set by compose.yaml when using it
+   MCP_TRUST_PROXY=1                          # set by compose.yaml when using it
    ```
 5. Run behind a TLS reverse proxy (nginx example: [`nginx.conf.example`](nginx.conf.example)) that forwards `https://mcp.example.com` to the server on
    `127.0.0.1:3001`. claude.ai connectors call from Anthropic's egress range
    (`160.79.104.0/21`), so the endpoint must be reachable from there.
+
+## Deploy with Docker Compose
+
+```bash
+git clone https://github.com/illaylegal/kommo-mcp && cd kommo-mcp
+cp env.example .env && chmod 600 .env          # fill in the OAuth block + KOMMO_BASE_URL
+cp staff.example.json staff.json               # one entry per staff member
+sudo chown 10001:10001 staff.json && sudo chmod 600 staff.json   # container user
+docker compose up -d --build
+curl -s http://127.0.0.1:4343/health           # then point nginx at 127.0.0.1:4343
+```
+
+`compose.yaml` binds the port to loopback only, mounts `staff.json` as a read-only secret,
+runs with a read-only filesystem, no Linux capabilities, `no-new-privileges`, a 1 GB memory
+cap, and rotated logs (the audit trail is on stderr: `docker compose logs kommo-mcp`).
+Set `KOMMO_MCP_PORT` / `KOMMO_MCP_STAFF_FILE` in the shell or a root `.env` to change the
+host port or staff file location. Edits to `staff.json` apply without a restart; after
+editing `.env`, run `docker compose up -d`. Update with `git pull && docker compose up -d --build`.
 
 ## Clients
 
