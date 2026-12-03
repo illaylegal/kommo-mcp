@@ -5,7 +5,9 @@ import { toNodeHandler } from '@modelcontextprotocol/node';
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
-import { KommoAPI } from './kommo-api.js';
+import { KommoAPI, type KommoConfig } from './kommo-api.js';
+import { OAuthService, loadOAuthConfig, type StaffPrincipal } from './auth/oauth.js';
+import { StaffRegistry } from './auth/staff-registry.js';
 import { MCP_TOOLS } from './mcp/tool-definitions.js';
 import { MCP_RESOURCES } from './mcp/resources.js';
 import { MCP_PROMPTS } from './mcp/prompts.js';
@@ -34,6 +36,39 @@ interface AppOptions {
   logLevel?: string;
   host?: string;
   rateLimitPerMinute?: number;
+  /** OAuth service; defaults to one built from env when GOOGLE_CLIENT_ID is set. null disables. */
+  oauth?: OAuthService | null;
+  /** Builds the Kommo client for a staff token (tests inject fakes). */
+  kommoFactory?: (accessToken: string) => KommoAPI;
+  /** Audit sink override; defaults to one JSON line per event on stderr. */
+  audit?: (event: Record<string, unknown>) => void;
+}
+
+const DEFAULT_KOMMO_HOST_SUFFIXES = ['.kommo.com'];
+
+/** The Kommo token is only ever sent to KOMMO_BASE_URL, so pin it to Kommo's domain. */
+export function kommoHostAllowed(hostname: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const suffixes = env.KOMMO_ALLOWED_HOST_SUFFIXES
+    ? env.KOMMO_ALLOWED_HOST_SUFFIXES.split(',')
+        .map((suffix) => suffix.trim().toLowerCase())
+        .filter(Boolean)
+    : DEFAULT_KOMMO_HOST_SUFFIXES;
+  const host = hostname.toLowerCase();
+  return suffixes.some((suffix) =>
+    suffix.startsWith('.') ? host.endsWith(suffix) && host.length > suffix.length : host === suffix,
+  );
+}
+
+/** Logs an error without dumping request configs (which carry the Kommo bearer token). */
+export function describeError(error: unknown): string {
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code;
+    const status = (error as { response?: { status?: unknown } }).response?.status;
+    return [error.name, code, status, error.message.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')]
+      .filter((part) => part !== undefined && part !== '')
+      .join(' ');
+  }
+  return 'non-error value thrown';
 }
 
 /** Prefer hop counts over boolean true so MCP_TRUST_PROXY=1 trusts one proxy, not the full chain. */
@@ -54,11 +89,19 @@ export function validateRuntimeConfig(env: NodeJS.ProcessEnv = process.env): str
     try {
       const url = new URL(env.KOMMO_BASE_URL);
       if (url.protocol !== 'https:') issues.push('KOMMO_BASE_URL must use HTTPS');
+      else if (!kommoHostAllowed(url.hostname, env)) {
+        issues.push(
+          'KOMMO_BASE_URL host must be a Kommo domain (*.kommo.com); override with KOMMO_ALLOWED_HOST_SUFFIXES',
+        );
+      }
     } catch {
       issues.push('KOMMO_BASE_URL must be a valid URL');
     }
   }
-  if (!env.KOMMO_ACCESS_TOKEN) issues.push('KOMMO_ACCESS_TOKEN is required');
+  // With OAuth, each staff member's own Kommo token comes from MCP_STAFF_FILE.
+  if (!env.KOMMO_ACCESS_TOKEN && !env.GOOGLE_CLIENT_ID) {
+    issues.push('KOMMO_ACCESS_TOKEN is required');
+  }
   if (env.KOMMO_TIMEOUT_MS) {
     const timeoutMs = Number(env.KOMMO_TIMEOUT_MS);
     if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
@@ -150,9 +193,36 @@ export function createApp(options: AppOptions = {}) {
   const configuredIps = (options.allowedIps ?? parseCsvList(process.env.MCP_ALLOWED_IPS)).map(
     (ip) => normalizeIpAddress(ip) ?? ip,
   );
-  const authToken = options.authToken ?? process.env.MCP_AUTH_TOKEN;
-  if (!isLoopbackHost(host) && !authToken) {
-    throw new Error('MCP_AUTH_TOKEN is required when MCP_HOST is not a loopback address');
+  const logger = {
+    error: (message: string, error?: unknown) => {
+      if (logLevel !== 'silent')
+        console.error(
+          `[${new Date().toISOString()}] ERROR: ${message}${error === undefined ? '' : `: ${describeError(error)}`}`,
+        );
+    },
+    warn: (message: string) => {
+      if (logLevel !== 'silent') console.warn(`[${new Date().toISOString()}] WARN: ${message}`);
+    },
+    audit: (event: Record<string, unknown>) => {
+      if (options.audit) return options.audit(event);
+      if (logLevel !== 'silent')
+        console.error(JSON.stringify({ ts: new Date().toISOString(), type: 'audit', ...event }));
+    },
+  };
+  const oauth =
+    options.oauth === undefined
+      ? (() => {
+          const config = loadOAuthConfig();
+          if (!config) return null;
+          const staff = new StaffRegistry(config.staffRegistryPath, logger.warn);
+          return new OAuthService(config, staff, logger.audit);
+        })()
+      : options.oauth;
+  const authToken = oauth ? undefined : (options.authToken ?? process.env.MCP_AUTH_TOKEN);
+  if (!isLoopbackHost(host) && !authToken && !oauth) {
+    throw new Error(
+      'MCP_AUTH_TOKEN is required when MCP_HOST is not a loopback address (or enable OAuth with GOOGLE_CLIENT_ID)',
+    );
   }
   const trustProxy = options.trustProxy ?? resolveTrustProxy(process.env.MCP_TRUST_PROXY) ?? false;
   const rateLimitPerMinute =
@@ -161,27 +231,40 @@ export function createApp(options: AppOptions = {}) {
     throw new Error('MCP_RATE_LIMIT_PER_MINUTE must be a positive integer');
   }
   const configIssues = options.kommoAPI ? [] : validateRuntimeConfig();
+  const kommoConfig: Omit<KommoConfig, 'accessToken'> = {
+    baseUrl: process.env.KOMMO_BASE_URL || 'https://api-g.kommo.com',
+    timeoutMs: Number(process.env.KOMMO_TIMEOUT_MS ?? 15_000),
+    maxRetries: Number(process.env.KOMMO_MAX_RETRIES ?? 3),
+    timezone: process.env.KOMMO_TIMEZONE,
+    requestsPerSecond: Number(process.env.KOMMO_REQUESTS_PER_SECOND ?? 6),
+  };
   const kommoAPI =
     options.kommoAPI ??
-    new KommoAPI({
-      baseUrl: process.env.KOMMO_BASE_URL || 'https://api-g.kommo.com',
-      accessToken: process.env.KOMMO_ACCESS_TOKEN || '',
-      timeoutMs: Number(process.env.KOMMO_TIMEOUT_MS ?? 15_000),
-      maxRetries: Number(process.env.KOMMO_MAX_RETRIES ?? 3),
-      timezone: process.env.KOMMO_TIMEZONE,
-      requestsPerSecond: Number(process.env.KOMMO_REQUESTS_PER_SECOND ?? 6),
-    });
-  const logger = {
-    error: (message: string, error?: unknown) => {
-      if (logLevel !== 'silent')
-        console.error(`[${new Date().toISOString()}] ERROR: ${message}`, error);
-    },
-    warn: (message: string) => {
-      if (logLevel !== 'silent') console.warn(`[${new Date().toISOString()}] WARN: ${message}`);
-    },
-  };
+    new KommoAPI({ ...kommoConfig, accessToken: process.env.KOMMO_ACCESS_TOKEN || '' });
+  // One Kommo client per staff token ("Agente de <Name>" integration).
+  const staffClients = new Map<string, KommoAPI>();
+  function kommoFor(principal: StaffPrincipal | undefined): KommoAPI {
+    if (!principal) return kommoAPI;
+    if (options.kommoAPI && !options.kommoFactory) return options.kommoAPI;
+    const key = `${principal.email}\u0000${principal.kommoToken}`;
+    let client = staffClients.get(key);
+    if (!client) {
+      for (const existing of staffClients.keys()) {
+        if (existing.startsWith(`${principal.email}\u0000`)) staffClients.delete(existing);
+      }
+      client = options.kommoFactory
+        ? options.kommoFactory(principal.kommoToken)
+        : new KommoAPI({ ...kommoConfig, accessToken: principal.kommoToken });
+      staffClients.set(key, client);
+    }
+    return client;
+  }
 
-  if (!authToken) {
+  if (oauth) {
+    logger.warn(
+      `OAuth enabled: staff log in with Google Workspace; MCP resource ${oauth.resourceUrl}. Static MCP_AUTH_TOKEN is ignored.`,
+    );
+  } else if (!authToken) {
     logger.warn('MCP_AUTH_TOKEN is not configured; keep MCP_HOST bound to loopback only.');
   }
   if (!isLoopbackHost(host) && configuredIps.length === 0) {
@@ -229,10 +312,16 @@ export function createApp(options: AppOptions = {}) {
     return Boolean(normalized && configuredIps.includes(normalized));
   }
 
-  const mcpHandler = createMcpHandler(() => createKommoMcpServer(kommoAPI), {
-    legacy: 'stateless',
-    onerror: (error) => logger.error('MCP request failed', error),
-  });
+  const mcpHandler = createMcpHandler(
+    ({ authInfo }) => {
+      const principal = (authInfo?.extra as { principal?: StaffPrincipal } | undefined)?.principal;
+      return createKommoMcpServer(kommoFor(principal), { principal, audit: logger.audit });
+    },
+    {
+      legacy: 'stateless',
+      onerror: (error) => logger.error('MCP request failed', error),
+    },
+  );
   const nodeHandler = toNodeHandler(mcpHandler, {
     onerror: (error) => logger.error('MCP adapter failed', error),
   });
@@ -289,6 +378,20 @@ export function createApp(options: AppOptions = {}) {
     res.json(getRuntimeMetrics());
   });
 
+  if (oauth) {
+    app.use('/oauth', (req, res, next) => {
+      const clientAddress = normalizeIpAddress(req.ip || req.socket.remoteAddress) || 'unknown';
+      const rateLimit = rateLimitExceeded(`oauth:${clientAddress}`);
+      if (rateLimit.limited) {
+        res.set('Retry-After', String(rateLimit.retryAfter));
+        res.status(429).json({ error: 'slow_down' });
+        return;
+      }
+      next();
+    });
+    app.use(oauth.router());
+  }
+
   app.use('/mcp', (req, res, next) => {
     recordMcpRequest();
     const clientAddress = normalizeIpAddress(req.ip || req.socket.remoteAddress) || 'unknown';
@@ -309,7 +412,18 @@ export function createApp(options: AppOptions = {}) {
       res.status(403).json(jsonRpcError(-32000, 'Origin not allowed'));
       return;
     }
-    if (authToken) {
+    if (oauth) {
+      const header = req.header('authorization');
+      const bearer = /^Bearer\s+(\S+)$/i.exec(header ?? '')?.[1];
+      const authInfo = oauth.authenticate(bearer);
+      if (!authInfo) {
+        recordMcpUnauthorized();
+        res.set('WWW-Authenticate', oauth.wwwAuthenticate(bearer ? 'invalid_token' : undefined));
+        res.status(401).json(jsonRpcError(-32001, 'Unauthorized'));
+        return;
+      }
+      (req as typeof req & { auth?: typeof authInfo }).auth = authInfo;
+    } else if (authToken) {
       const bearer = req.header('authorization')?.replace(/^Bearer\s+/i, '');
       const apiKey = req.header('x-api-key');
       if (!safeTokenEquals(bearer || apiKey, authToken)) {
