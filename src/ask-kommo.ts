@@ -9,8 +9,14 @@ interface CacheEntry {
   expiresAt: number;
 }
 
-const leadsCache: CacheEntry = { data: [], timestamp: 0, expiresAt: 0 };
 const CACHE_DURATION = 5 * 60 * 1000;
+
+/**
+ * One cache per Kommo client. In OAuth mode every staff member has their own
+ * client (their own integration token and Kommo permissions), so a shared
+ * cache would serve one person's leads to another.
+ */
+const leadsCaches = new WeakMap<KommoAPI, CacheEntry>();
 
 interface SemanticAnalysis {
   intent: string;
@@ -19,18 +25,18 @@ interface SemanticAnalysis {
   confidence: number;
 }
 
-function isCacheValid(): boolean {
-  return Date.now() < leadsCache.expiresAt && leadsCache.data.length > 0;
+function isCacheValid(kommoAPI: KommoAPI): boolean {
+  const entry = leadsCaches.get(kommoAPI);
+  return entry !== undefined && Date.now() < entry.expiresAt && entry.data.length > 0;
 }
 
-function setCacheData(data: KommoLead[]): void {
-  leadsCache.data = data;
-  leadsCache.timestamp = Date.now();
-  leadsCache.expiresAt = Date.now() + CACHE_DURATION;
+function setCacheData(kommoAPI: KommoAPI, data: KommoLead[]): void {
+  const now = Date.now();
+  leadsCaches.set(kommoAPI, { data, timestamp: now, expiresAt: now + CACHE_DURATION });
 }
 
-function getCacheData(): KommoLead[] {
-  return leadsCache.data;
+function getCacheData(kommoAPI: KommoAPI): KommoLead[] {
+  return leadsCaches.get(kommoAPI)?.data ?? [];
 }
 
 function getDateRange(period: string): { start: Date; end: Date } {
@@ -377,14 +383,14 @@ async function loadLeadsForQuestion(
   const queryPlan: string[] = [];
 
   if (mode === 'sales') {
-    const cacheHit = isCacheValid();
+    const cacheHit = isCacheValid(kommoAPI);
     if (cacheHit) {
       queryPlan.push('cache de leads em memória (vendas filtram closed_at localmente)');
-      return { leads: getCacheData(), cacheHit: true, queryPlan };
+      return { leads: getCacheData(kommoAPI), cacheHit: true, queryPlan };
     }
     queryPlan.push('getAllLeads (vendas: um fetch + filtro local por closed_at/categoria)');
     const leads = await kommoAPI.getAllLeads();
-    setCacheData(leads);
+    setCacheData(kommoAPI, leads);
     return { leads, cacheHit: false, queryPlan };
   }
 
@@ -413,15 +419,15 @@ async function loadLeadsForQuestion(
     return { leads, cacheHit: false, queryPlan };
   }
 
-  const cacheHit = isCacheValid();
+  const cacheHit = isCacheValid(kommoAPI);
   if (cacheHit) {
     queryPlan.push('cache de leads em memória');
-    return { leads: getCacheData(), cacheHit: true, queryPlan };
+    return { leads: getCacheData(kommoAPI), cacheHit: true, queryPlan };
   }
 
   queryPlan.push('getAllLeads (sem filtro temporal)');
   const leads = await kommoAPI.getAllLeads();
-  setCacheData(leads);
+  setCacheData(kommoAPI, leads);
   return { leads, cacheHit: false, queryPlan };
 }
 
