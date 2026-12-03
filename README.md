@@ -410,8 +410,10 @@ Sugestões rápidas:
 
 ## Convenções da empresa (domain notes)
 
-Campos personalizados de leads, contatos e empresas aparecem nos resultados como `custom_fields`
-(chave = nome do campo nesta conta); a tool `get_custom_fields` lista definições, tipos e opções.
+Leads, contatos e empresas chegam ao modelo já normalizados: `custom_fields` por nome e
+tipados (datas ISO no fuso da conta, números, booleanos, rótulos), telefones/e-mails com tipo,
+UTM em `tracking`, nomes de pipeline, etapa e usuário. `get_custom_fields` lista as definições.
+Campos sensíveis podem ser ocultados com `KOMMO_HIDDEN_FIELDS` (IDs, nomes ou códigos).
 
 Defina em texto o que cada pipeline e etapa significa para a sua empresa (por exemplo
 "processamento", "vendas", "agendamentos") e o vocabulário interno. Aponte

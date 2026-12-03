@@ -20,8 +20,11 @@ e este projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/).
   empresa (pipelines/etapas → processamento, vendas, agendamentos; vocabulário) enviado a
   todo cliente MCP como `instructions` e no resource `kommo://domain-notes`.
 - Campos personalizados: tool `get_custom_fields` e resource `kommo://custom-fields` com as
-  definições da conta; os resultados trazem `custom_fields` indexado pelo nome do campo em
-  vez do array bruto `custom_fields_values`.
+  definições da conta.
+- Leads, contatos e empresas são devolvidos normalizados: `custom_fields` por nome e
+  tipados (datas ISO no fuso da conta, números, booleanos, rótulos de opções, telefones e
+  e-mails com tipo), UTM em `tracking`, nomes de pipeline/etapa/usuário, datas ISO, sem
+  `_links`. `KOMMO_HIDDEN_FIELDS` remove campos sensíveis antes de chegarem ao modelo.
 - OAuth 2.1 com login Google Workspace (opcional, `GOOGLE_CLIENT_ID`): o servidor
   HTTP vira recurso protegido e servidor de autorização (PRM, metadata RFC 8414,
   DCR, Client ID Metadata Documents, PKCE S256). Cada membro da equipe usa seu

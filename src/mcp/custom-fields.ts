@@ -1,16 +1,26 @@
 import type { KommoCustomFieldDefinition } from '../kommo-api.js';
 
 /** Compact definition list for the model: name, type, code and allowed values. */
-export function compactDefinitions(fields: KommoCustomFieldDefinition[]) {
-  return fields.map((field) => ({
-    id: field.id,
-    name: field.name,
-    type: field.type,
-    ...(field.code ? { code: field.code } : {}),
-    ...(field.enums && field.enums.length > 0
-      ? { options: field.enums.map((option) => ({ id: option.id, value: option.value })) }
-      : {}),
-  }));
+export function compactDefinitions(
+  fields: KommoCustomFieldDefinition[],
+  hiddenFields: Set<string> = new Set(),
+) {
+  return fields
+    .filter(
+      (field) =>
+        !hiddenFields.has(String(field.id)) &&
+        !hiddenFields.has(field.name.toLowerCase()) &&
+        !(field.code && hiddenFields.has(field.code.toLowerCase())),
+    )
+    .map((field) => ({
+      id: field.id,
+      name: field.name,
+      type: field.type,
+      ...(field.code ? { code: field.code } : {}),
+      ...(field.enums && field.enums.length > 0
+        ? { options: field.enums.map((option) => ({ id: option.id, value: option.value })) }
+        : {}),
+    }));
 }
 
 interface RawCustomFieldValue {

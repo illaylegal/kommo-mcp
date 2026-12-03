@@ -1,5 +1,6 @@
 import { KommoAPI } from '../kommo-api.js';
 import { compactDefinitions } from './custom-fields.js';
+import { parseHiddenFields } from './normalize.js';
 
 export interface McpResource {
   uri: string;
@@ -75,7 +76,14 @@ export async function readResource(kommoAPI: KommoAPI, uri: string): Promise<str
       const types = ['leads', 'contacts', 'companies'] as const;
       const entries = await Promise.all(
         types.map(
-          async (type) => [type, compactDefinitions(await kommoAPI.getCustomFields(type))] as const,
+          async (type) =>
+            [
+              type,
+              compactDefinitions(
+                await kommoAPI.getCustomFields(type),
+                parseHiddenFields(process.env.KOMMO_HIDDEN_FIELDS),
+              ),
+            ] as const,
         ),
       );
       return JSON.stringify(Object.fromEntries(entries), null, 2);

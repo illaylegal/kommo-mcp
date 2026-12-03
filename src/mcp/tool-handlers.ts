@@ -11,6 +11,31 @@ import {
 import { handleAskKommo } from '../ask-kommo.js';
 import type { McpToolResult } from './types.js';
 import { compactDefinitions, readableCustomFields } from './custom-fields.js';
+import { normalizeResponse, parseHiddenFields, type NormalizeOptions } from './normalize.js';
+
+async function normalizeOptions(kommoAPI: KommoAPI): Promise<NormalizeOptions> {
+  const context =
+    typeof kommoAPI.getEnrichmentContext === 'function'
+      ? await kommoAPI.getEnrichmentContext().catch(() => undefined)
+      : undefined;
+  const valid =
+    context &&
+    typeof context.timezone === 'string' &&
+    context.pipelines instanceof Map &&
+    context.users instanceof Map;
+  return {
+    context: valid ? context : { timezone: 'UTC', pipelines: new Map(), users: new Map() },
+    hiddenFields: parseHiddenFields(process.env.KOMMO_HIDDEN_FIELDS),
+  };
+}
+
+async function entityResult(
+  kommoAPI: KommoAPI,
+  entityType: KommoEntityType,
+  data: unknown,
+): Promise<McpToolResult> {
+  return textResult(normalizeResponse(entityType, data, await normalizeOptions(kommoAPI)));
+}
 
 function textResult(data: unknown): McpToolResult {
   return {
@@ -40,9 +65,11 @@ export async function executeTool(
       const types: KommoEntityType[] = isEntityType(requested)
         ? [requested]
         : ['leads', 'contacts', 'companies'];
+      const hiddenFields = parseHiddenFields(process.env.KOMMO_HIDDEN_FIELDS);
       const entries = await Promise.all(
         types.map(
-          async (type) => [type, compactDefinitions(await kommoAPI.getCustomFields(type))] as const,
+          async (type) =>
+            [type, compactDefinitions(await kommoAPI.getCustomFields(type), hiddenFields)] as const,
         ),
       );
       return textResult(Object.fromEntries(entries));
@@ -52,7 +79,9 @@ export async function executeTool(
       return textResult(await kommoAPI.getAccount());
 
     case 'get_leads': {
-      return textResult(
+      return entityResult(
+        kommoAPI,
+        'leads',
         await kommoAPI.listLeads({
           limit: (args?.limit as number) || 250,
           page: (args?.page as number) || 1,
@@ -74,7 +103,7 @@ export async function executeTool(
     case 'get_lead': {
       const id = args?.id as number;
       if (typeof id !== 'number') return errorResult('Requer id (número).');
-      return textResult(await kommoAPI.getLead(id));
+      return entityResult(kommoAPI, 'leads', await kommoAPI.getLead(id));
     }
 
     case 'create_lead': {
@@ -139,7 +168,9 @@ export async function executeTool(
     case 'get_contacts': {
       const limit = (args?.limit as number) || 250;
       const page = (args?.page as number) || 1;
-      return textResult(
+      return entityResult(
+        kommoAPI,
+        'contacts',
         await kommoAPI.getContacts({
           limit,
           page,
@@ -151,7 +182,7 @@ export async function executeTool(
     case 'get_contact': {
       const id = args?.id as number;
       if (typeof id !== 'number') return errorResult('Requer id (número).');
-      return textResult(await kommoAPI.getContact(id));
+      return entityResult(kommoAPI, 'contacts', await kommoAPI.getContact(id));
     }
 
     case 'create_contact': {
@@ -182,7 +213,9 @@ export async function executeTool(
     case 'get_companies': {
       const limit = (args?.limit as number) || 250;
       const page = (args?.page as number) || 1;
-      return textResult(
+      return entityResult(
+        kommoAPI,
+        'companies',
         await kommoAPI.getCompanies({
           limit,
           page,
@@ -194,7 +227,7 @@ export async function executeTool(
     case 'get_company': {
       const id = args?.id as number;
       if (typeof id !== 'number') return errorResult('Requer id (número).');
-      return textResult(await kommoAPI.getCompany(id));
+      return entityResult(kommoAPI, 'companies', await kommoAPI.getCompany(id));
     }
 
     case 'create_company': {
@@ -286,7 +319,15 @@ export async function executeTool(
         return errorResult('entity_types deve incluir leads, contacts e/ou companies.');
       }
       const limit = typeof args?.limit === 'number' ? args.limit : 25;
-      return textResult(await kommoAPI.searchEntities(query.trim(), [...entityTypes], limit));
+      const found = await kommoAPI.searchEntities(query.trim(), [...entityTypes], limit);
+      const options = await normalizeOptions(kommoAPI);
+      const results: Record<string, unknown> = {};
+      for (const [type, items] of Object.entries(found?.results ?? {})) {
+        results[type] = (items ?? []).map((item) =>
+          normalizeResponse(type as KommoEntityType, item, options),
+        );
+      }
+      return textResult({ query: found?.query ?? query, results });
     }
 
     case 'link_entities': {
