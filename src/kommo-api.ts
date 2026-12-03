@@ -149,6 +149,15 @@ export interface KommoCustomFieldValue {
   values?: Array<Record<string, unknown>>;
 }
 
+export interface KommoCustomFieldDefinition {
+  id: number;
+  name: string;
+  code: string | null;
+  type: string;
+  is_api_only?: boolean;
+  enums?: Array<{ id: number; value: string }>;
+}
+
 export interface KommoAccount {
   id: number;
   name: string;
@@ -228,6 +237,13 @@ export interface KommoPipeline {
       href: string;
     };
   };
+  _embedded?: { statuses?: Array<{ id: number; name: string }> };
+}
+
+export interface EnrichmentContext {
+  timezone: string;
+  pipelines: Map<number, { name: string; statuses: Map<number, string> }>;
+  users: Map<number, string>;
 }
 
 export interface KommoTask {
@@ -416,6 +432,77 @@ export class KommoAPI {
       await new Promise((resolve) => setTimeout(resolve, retryAfterMs ?? backoffMs + jitterMs));
       return this.client.request(request);
     });
+  }
+
+  private enrichmentCache?: { expiresAt: number; value: Promise<EnrichmentContext> };
+
+  /**
+   * Names and timezone used to normalize entities for the model: pipeline and
+   * stage names, user names, and the account's business timezone. Cached
+   * 10 minutes per client; failures degrade to IDs only.
+   */
+  getEnrichmentContext(): Promise<EnrichmentContext> {
+    if (this.enrichmentCache && this.enrichmentCache.expiresAt > Date.now()) {
+      return this.enrichmentCache.value;
+    }
+    const value = (async (): Promise<EnrichmentContext> => {
+      const [account, pipelines, users] = await Promise.all([
+        this.getAccount().catch(() => undefined),
+        this.getPipelines().catch(() => undefined),
+        this.client
+          .get('/api/v4/users', { params: { limit: 250 } })
+          .then((response) => response.data as { _embedded?: { users?: KommoUser[] } })
+          .catch(() => undefined),
+      ]);
+      let timezone = this.configuredTimezone ?? account?.timezone ?? 'UTC';
+      try {
+        assertTimezone(timezone);
+      } catch {
+        timezone = 'UTC';
+      }
+      const pipelineMap = new Map<number, { name: string; statuses: Map<number, string> }>();
+      for (const pipeline of pipelines?._embedded?.pipelines ?? []) {
+        const statuses = new Map<number, string>();
+        for (const status of pipeline._embedded?.statuses ?? [])
+          statuses.set(status.id, status.name);
+        pipelineMap.set(pipeline.id, { name: pipeline.name, statuses });
+      }
+      const userMap = new Map<number, string>();
+      for (const user of users?._embedded?.users ?? []) userMap.set(user.id, user.name);
+      return { timezone, pipelines: pipelineMap, users: userMap };
+    })();
+    this.enrichmentCache = { expiresAt: Date.now() + 10 * 60_000, value };
+    value.catch(() => {
+      this.enrichmentCache = undefined;
+    });
+    return value;
+  }
+
+  private customFieldsCache = new Map<
+    KommoEntityType,
+    { expiresAt: number; fields: KommoCustomFieldDefinition[] }
+  >();
+
+  /** Custom field definitions of this account (cached 10 min per client). */
+  async getCustomFields(entityType: KommoEntityType): Promise<KommoCustomFieldDefinition[]> {
+    const cached = this.customFieldsCache.get(entityType);
+    if (cached && cached.expiresAt > Date.now()) return cached.fields;
+    const fields: KommoCustomFieldDefinition[] = [];
+    for (let page = 1; page <= 20; page += 1) {
+      const response = await this.client.get(`/api/v4/${entityType}/custom_fields`, {
+        params: { limit: 250, page },
+      });
+      const data = response.data as
+        | {
+            _embedded?: { custom_fields?: KommoCustomFieldDefinition[] };
+            _links?: { next?: unknown };
+          }
+        | undefined;
+      fields.push(...(data?._embedded?.custom_fields ?? []));
+      if (!data?._links?.next) break;
+    }
+    this.customFieldsCache.set(entityType, { expiresAt: Date.now() + 10 * 60_000, fields });
+    return fields;
   }
 
   // Account methods

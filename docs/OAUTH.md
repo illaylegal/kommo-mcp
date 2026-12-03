@@ -79,6 +79,7 @@ or accept that a restart forgets them). Offboarding = remove the person from the
 git clone https://github.com/illaylegal/kommo-mcp && cd kommo-mcp
 cp env.example .env && chmod 600 .env          # fill in the OAuth block + KOMMO_BASE_URL
 cp staff.example.json staff.json               # one entry per staff member
+cp domain-notes.example.md domain-notes.md      # company conventions for the model
 sudo chown 10001:10001 staff.json && sudo chmod 600 staff.json   # container user
 docker compose up -d --build
 curl -s http://127.0.0.1:4343/health           # then point nginx at 127.0.0.1:4343

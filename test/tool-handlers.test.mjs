@@ -21,7 +21,7 @@ test('get_lead delegates the requested ID and serializes the response', async ()
   const result = await executeTool(api, 'get_lead', { id: 42 });
 
   assert.deepEqual(calls, [42]);
-  assert.deepEqual(resultData(result), { id: 42, name: 'Lead de teste' });
+  assert.deepEqual(resultData(result), { entity_type: 'lead', id: 42, name: 'Lead de teste' });
 });
 
 test('get_leads applies pagination defaults and preserves the query', async () => {
@@ -221,6 +221,7 @@ test('Kommo API failures are propagated to the transport error boundary', async 
 
 test('every advertised tool has an executable handler', async () => {
   const validArguments = {
+    get_custom_fields: { entity_type: 'leads' },
     get_account: {},
     get_leads: {},
     get_lead: { id: 1 },
@@ -264,7 +265,7 @@ test('every advertised tool has an executable handler', async () => {
     {},
     {
       get(_target, property) {
-        if (property === 'getAllLeads') return async () => [];
+        if (property === 'getAllLeads' || property === 'getCustomFields') return async () => [];
         return async () => ({});
       },
     },
@@ -275,4 +276,167 @@ test('every advertised tool has an executable handler', async () => {
     const result = await executeTool(api, tool.name, validArguments[tool.name]);
     assert.equal(result.isError, undefined, `${tool.name} returned an error`);
   }
+});
+
+test('entities are normalized: typed custom fields, names, timezone, tracking', async () => {
+  const context = {
+    timezone: 'Europe/Madrid',
+    pipelines: new Map([
+      [6097463, { name: 'Tramitació', statuses: new Map([[52831923, 'Presentat']]) }],
+    ]),
+    users: new Map([[7, 'Ana']]),
+  };
+  const api = {
+    async getEnrichmentContext() {
+      return context;
+    },
+    async getLead() {
+      return {
+        id: 1,
+        name: 'Expedient 42',
+        pipeline_id: 6097463,
+        status_id: 52831923,
+        responsible_user_id: 7,
+        created_by: 0,
+        created_at: 1767225600,
+        account_id: 30648531,
+        _links: { self: { href: 'x' } },
+        custom_fields_values: [
+          {
+            field_id: 825040,
+            field_name: 'Expedient',
+            field_type: 'text',
+            values: [{ value: 'EX-1' }],
+          },
+          {
+            field_id: 825042,
+            field_name: 'Data_Esperada',
+            field_type: 'date',
+            values: [{ value: 1767225600 }],
+          },
+          {
+            field_id: 825446,
+            field_name: 'DATA PRESENTACIO',
+            field_type: 'date_time',
+            values: [{ value: 1767268800 }],
+          },
+          {
+            field_id: 826052,
+            field_name: 'Pallars',
+            field_type: 'checkbox',
+            values: [{ value: true }],
+          },
+          {
+            field_id: 826516,
+            field_name: 'Cobrat',
+            field_type: 'numeric',
+            values: [{ value: '1250.5' }],
+          },
+          {
+            field_id: 825226,
+            field_name: 'ESTAT',
+            field_type: 'select',
+            values: [{ value: 'FAVORABLE', enum_id: 550884 }],
+          },
+          {
+            field_id: 704554,
+            field_name: 'utm_source',
+            field_type: 'tracking_data',
+            values: [{ value: 'google' }],
+          },
+          {
+            field_id: 999,
+            field_name: 'NIE',
+            field_type: 'text',
+            values: [{ value: 'X0000000T' }],
+          },
+        ],
+        _embedded: { tags: [{ id: 1, name: 'VIP' }], companies: [{ id: 9, _links: {} }] },
+      };
+    },
+  };
+  const previous = process.env.KOMMO_HIDDEN_FIELDS;
+  process.env.KOMMO_HIDDEN_FIELDS = 'nie';
+  try {
+    const lead = resultData(await executeTool(api, 'get_lead', { id: 1 }));
+    assert.equal(lead.entity_type, 'lead');
+    assert.equal(lead.pipeline, 'Tramitació');
+    assert.equal(lead.status, 'Presentat');
+    assert.equal(lead.responsible_user, 'Ana');
+    assert.equal(lead.created_by_user, 'robot (automation/integration)');
+    assert.equal(lead.created_at, '2026-01-01T01:00:00+01:00');
+    assert.equal(lead.account_id, undefined);
+    assert.equal(lead._links, undefined);
+    assert.deepEqual(lead.custom_fields, {
+      Expedient: 'EX-1',
+      Data_Esperada: '2026-01-01',
+      'DATA PRESENTACIO': '2026-01-01T13:00:00+01:00',
+      Pallars: true,
+      Cobrat: 1250.5,
+      ESTAT: 'FAVORABLE',
+    });
+    assert.deepEqual(lead.tracking, { utm_source: 'google' });
+    assert.deepEqual(lead.tags, ['VIP']);
+    assert.deepEqual(lead.companies, [{ id: 9 }]);
+  } finally {
+    if (previous === undefined) delete process.env.KOMMO_HIDDEN_FIELDS;
+    else process.env.KOMMO_HIDDEN_FIELDS = previous;
+  }
+});
+
+test('contact phones and emails keep their type', async () => {
+  const api = {
+    async getContacts() {
+      return {
+        _page: 1,
+        _links: { next: { href: 'x' } },
+        _embedded: {
+          contacts: [
+            {
+              id: 2,
+              name: 'Maria',
+              custom_fields_values: [
+                {
+                  field_id: 704540,
+                  field_name: 'Teléfono',
+                  field_code: 'PHONE',
+                  field_type: 'multitext',
+                  values: [{ value: '+34 600 000 000', enum_code: 'MOB' }],
+                },
+              ],
+            },
+          ],
+        },
+      };
+    },
+  };
+  const data = resultData(await executeTool(api, 'get_contacts', {}));
+  assert.equal(data.has_more, true);
+  assert.deepEqual(data.contacts[0].custom_fields, {
+    Teléfono: [{ value: '+34 600 000 000', type: 'MOB' }],
+  });
+});
+
+test('get_custom_fields returns compact definitions per entity type', async () => {
+  const requested = [];
+  const api = {
+    async getCustomFields(type) {
+      requested.push(type);
+      return [
+        {
+          id: 11,
+          name: 'Servicio',
+          type: 'select',
+          code: null,
+          sort: 3,
+          enums: [{ id: 5, value: 'Arraigo', sort: 1 }],
+        },
+      ];
+    },
+  };
+  const all = JSON.parse((await executeTool(api, 'get_custom_fields', {})).content[0].text);
+  assert.deepEqual(requested, ['leads', 'contacts', 'companies']);
+  assert.deepEqual(all.leads, [
+    { id: 11, name: 'Servicio', type: 'select', options: [{ id: 5, value: 'Arraigo' }] },
+  ]);
 });
