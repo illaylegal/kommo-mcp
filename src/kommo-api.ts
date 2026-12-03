@@ -731,7 +731,7 @@ export class KommoAPI {
 
   // Users methods
   async getUsers(): Promise<{ _embedded: { users: KommoUser[] } }> {
-    const response = await this.client.get('/api/v4/users');
+    const response = await this.client.get('/api/v4/users', { params: { limit: 250 } });
     return response.data;
   }
 

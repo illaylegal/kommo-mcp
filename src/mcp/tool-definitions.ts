@@ -11,6 +11,43 @@ const paginationProperties = {
   page: { type: 'number', description: 'Página para paginação (padrão: 1)' },
 };
 
+/** Fields shared by create_lead and update_lead (see src/mcp/lead-input.ts). */
+const LEAD_WRITE_PROPERTIES = {
+  price: { type: 'number', description: 'Lead value (price)' },
+  responsible_user: {
+    type: ['string', 'number'],
+    description: 'Responsible user: Kommo user ID, full name or e-mail. Must be an active user.',
+  },
+  responsible_user_id: { type: 'number', description: 'Responsible user ID (alias)' },
+  pipeline_id: { type: 'number', description: 'Pipeline ID' },
+  pipeline: { type: 'string', description: 'Pipeline name (alternative to pipeline_id)' },
+  status_id: { type: 'number', description: 'Stage (status) ID' },
+  status: {
+    type: 'string',
+    description: 'Stage name within the given pipeline (needs pipeline or pipeline_id)',
+  },
+  loss_reason_id: { type: 'number', description: 'Loss reason ID (see get_loss_reasons)' },
+  custom_fields: {
+    type: 'object',
+    description:
+      'Custom field values keyed by field name, code or ID, e.g. {"NIF": "X1234", "Origen": "Web"}. Option fields take the option label; multiselect takes a list; dates take ISO 8601; null clears the field. See get_custom_fields.',
+    additionalProperties: true,
+  },
+  tags_to_add: { type: 'array', items: { type: 'string' }, description: 'Tag names to add' },
+  tags_to_remove: {
+    type: 'array',
+    items: { type: 'string' },
+    description: 'Tag names to remove',
+  },
+  contact_ids: {
+    type: 'array',
+    items: { type: 'number' },
+    description: 'Contact IDs to link to the lead',
+  },
+  main_contact_id: { type: 'number', description: 'Contact ID to mark as main contact' },
+  company_id: { type: 'number', description: 'Company ID to link to the lead' },
+} as const;
+
 export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'get_custom_fields',
@@ -83,14 +120,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'create_lead',
     title: 'Criar lead',
-    description: 'Criar um novo lead no Kommo CRM',
+    description:
+      'Create a Kommo lead. Responsible user, pipeline and stage may be given by name; custom fields by field name with option labels; contacts and a company are linked on creation. The result echoes what each name resolved to.',
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Nome do lead' },
-        price: { type: 'number', description: 'Valor do lead' },
-        status_id: { type: 'number', description: 'ID do status' },
-        pipeline_id: { type: 'number', description: 'ID do pipeline' },
+        name: { type: 'string', description: 'Lead name' },
+        ...LEAD_WRITE_PROPERTIES,
       },
       required: ['name'],
       additionalProperties: false,
@@ -99,16 +135,14 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'update_lead',
     title: 'Atualizar lead',
-    description: 'Atualizar um lead existente (nome, valor, status, pipeline, etc.)',
+    description:
+      'Update a Kommo lead: name, price, responsible user, pipeline/stage, loss reason, custom fields, tags, and linked contacts/company. Only the fields given change. Responsible user may be an ID, exact name or e-mail (see get_users).',
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'number', description: 'ID do lead' },
-        name: { type: 'string', description: 'Nome do lead' },
-        price: { type: 'number', description: 'Valor do lead' },
-        status_id: { type: 'number', description: 'ID do status' },
-        pipeline_id: { type: 'number', description: 'ID do pipeline' },
-        loss_reason_id: { type: 'number', description: 'ID do motivo de perda' },
+        id: { type: 'number', description: 'Lead ID' },
+        name: { type: 'string', description: 'New lead name' },
+        ...LEAD_WRITE_PROPERTIES,
       },
       required: ['id'],
       additionalProperties: false,
