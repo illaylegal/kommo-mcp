@@ -59,15 +59,17 @@ function safeToolError(error: unknown) {
     const message =
       status === 401
         ? 'A autenticação com o Kommo falhou.'
-        : status === 403
-          ? 'A credencial não possui permissão para esta operação.'
-          : status === 404
-            ? 'O recurso solicitado não foi encontrado no Kommo.'
-            : status === 429
-              ? 'O limite de requisições do Kommo foi atingido. Tente novamente mais tarde.'
-              : error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT'
-                ? 'A requisição ao Kommo excedeu o tempo limite.'
-                : 'A API do Kommo não conseguiu concluir a operação.';
+        : status === 402
+          ? 'A conta Kommo não está paga ou o plano não inclui este recurso (HTTP 402).'
+          : status === 403
+            ? 'A credencial não possui permissão para esta operação.'
+            : status === 404
+              ? 'O recurso solicitado não foi encontrado no Kommo.'
+              : status === 429
+                ? 'O limite de requisições do Kommo foi atingido. Tente novamente mais tarde.'
+                : error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT'
+                  ? 'A requisição ao Kommo excedeu o tempo limite.'
+                  : 'A API do Kommo não conseguiu concluir a operação.';
     return { content: [{ type: 'text' as const, text: message }], isError: true };
   }
   return {

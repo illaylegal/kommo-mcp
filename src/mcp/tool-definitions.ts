@@ -519,6 +519,116 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: 'get_lead_stage_changes',
+    title: 'Mudanças de etapa de leads',
+    description:
+      'History of leads moving between pipeline stages (Kommo event lead_status_changed): one row per move with lead, when (ISO, account timezone), who, and from/to pipeline and stage by name (outcome won/lost for closed stages). Newest first. Filter by lead, destination or origin stage, user and date range. pipeline_id alone = moves into any stage of that pipeline; to_status_id without a pipeline matches that stage in every pipeline (e.g. 142 won, 143 lost). Use get_pipelines for ids.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lead_ids: {
+          type: 'array',
+          items: { type: 'number' },
+          maxItems: 10,
+          description: 'Only these leads (max 10)',
+        },
+        pipeline_id: {
+          type: 'number',
+          description: 'Moves into this pipeline; also the default pipeline for to/from_status_id',
+        },
+        to_status_id: { type: 'number', description: 'Destination stage id' },
+        to_pipeline_id: {
+          type: 'number',
+          description: 'Destination pipeline (overrides pipeline_id)',
+        },
+        from_status_id: { type: 'number', description: 'Origin stage id' },
+        from_pipeline_id: {
+          type: 'number',
+          description: 'Origin pipeline; alone = moves out of any stage of it',
+        },
+        created_by: {
+          type: 'array',
+          items: { type: 'number' },
+          maxItems: 10,
+          description: 'Only moves made by these user ids (0 = robot/automation)',
+        },
+        created_from: {
+          type: 'string',
+          description: 'From date YYYY-MM-DD, inclusive (account timezone)',
+        },
+        created_to: {
+          type: 'string',
+          description: 'To date YYYY-MM-DD, inclusive (account timezone)',
+        },
+        limit: { type: 'number', description: 'Rows per page, 1-100 (default 50)' },
+        page: { type: 'number', description: 'Page number (default 1); follow has_more' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_events',
+    title: 'Histórico de eventos',
+    description:
+      'Read the Kommo events history (audit trail): stage changes, responsible changes, field value changes (before/after), tags, links, notes, calls, chat messages, tasks. Newest first. Filter by entity, event type, author and date; use get_event_types for valid type codes. Users, pipelines, stages and custom fields are resolved to names; times are ISO in the account timezone. Kommo only returns events the calling user may see.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        entity_type: {
+          type: 'string',
+          enum: ['leads', 'contacts', 'companies', 'tasks'],
+          description: 'Only events of this entity type. Required with entity_ids.',
+        },
+        entity_ids: {
+          type: 'array',
+          items: { type: 'number' },
+          maxItems: 10,
+          description: 'Only events of these entities (max 10; needs entity_type).',
+        },
+        types: {
+          type: 'array',
+          items: { type: 'string' },
+          maxItems: 10,
+          description:
+            'Event type codes, e.g. lead_status_changed, entity_responsible_changed, custom_field_value_changed, sale_field_changed, entity_tag_added, incoming_chat_message. custom_field_<id>_value_changed must be used alone.',
+        },
+        created_by: {
+          type: 'array',
+          items: { type: 'number' },
+          maxItems: 10,
+          description: 'Only events made by these user ids (0 = robot/integration).',
+        },
+        created_from: {
+          type: 'string',
+          description: 'From date YYYY-MM-DD, inclusive (account timezone)',
+        },
+        created_to: {
+          type: 'string',
+          description: 'To date YYYY-MM-DD, inclusive (account timezone)',
+        },
+        limit: { type: 'number', description: 'Events per page, 1-100 (default 50)' },
+        page: { type: 'number', description: 'Page number (default 1); follow has_more' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_event_types',
+    title: 'Tipos de eventos',
+    description:
+      'List the event type codes this Kommo account supports, with their display names, for use in get_events.types.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        language_code: {
+          type: 'string',
+          description: 'Language of the display names: en, es or pt (account default if omitted)',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'ask_kommo',
     title: 'Perguntar ao Kommo',
     description: 'Fazer perguntas inteligentes sobre dados do Kommo CRM usando IA conversacional',

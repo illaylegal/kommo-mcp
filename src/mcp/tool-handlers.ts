@@ -1,8 +1,12 @@
 import {
   KommoAPI,
+  type EnrichmentContext,
   type KommoCompany,
   type KommoContact,
+  type KommoCustomFieldDefinition,
   type KommoEntityType,
+  type KommoEvent,
+  type KommoEventEntityType,
   type KommoLead,
   type KommoTask,
   type LeadOrderField,
@@ -13,6 +17,96 @@ import type { McpToolResult } from './types.js';
 import { buildLeadPayload, LeadInputError } from './lead-input.js';
 import { compactDefinitions, readableCustomFields } from './custom-fields.js';
 import { normalizeResponse, parseHiddenFields, type NormalizeOptions } from './normalize.js';
+import {
+  hasCustomFieldEvents,
+  normalizeEventList,
+  normalizeStageChanges,
+  visibleEventTypes,
+} from './events.js';
+
+const EVENT_FIELD_ENTITIES: Record<string, KommoEntityType> = {
+  lead: 'leads',
+  contact: 'contacts',
+  company: 'companies',
+};
+
+/**
+ * Custom field definitions by id for the entity types present in the events.
+ * A type whose definitions fail to load is simply missing; events.ts then
+ * fails closed for hidden fields configured by name.
+ */
+async function fieldDefinitions(
+  kommoAPI: KommoAPI,
+  events: KommoEvent[],
+  entityTypes?: KommoEntityType[],
+): Promise<Map<number, KommoCustomFieldDefinition>> {
+  const fields = new Map<number, KommoCustomFieldDefinition>();
+  if (typeof kommoAPI.getCustomFields !== 'function') return fields;
+  const types = entityTypes ?? [
+    ...new Set(
+      events
+        .map((event) => EVENT_FIELD_ENTITIES[event.entity_type ?? ''])
+        .filter((type): type is KommoEntityType => Boolean(type)),
+    ),
+  ];
+  const loaded = await Promise.all(
+    types.map((type) => kommoAPI.getCustomFields(type).catch(() => [])),
+  );
+  for (const list of loaded) for (const field of list) fields.set(field.id, field);
+  return fields;
+}
+
+function numberList(value: unknown): number[] | undefined {
+  if (typeof value === 'number') return [value];
+  if (!Array.isArray(value)) return undefined;
+  const numbers = value.filter((item): item is number => typeof item === 'number');
+  return numbers.length > 0 ? numbers : undefined;
+}
+
+function stringList(value: unknown): string[] | undefined {
+  const items = typeof value === 'string' ? value.split(',') : Array.isArray(value) ? value : [];
+  const strings = items
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return strings.length > 0 ? strings : undefined;
+}
+
+/**
+ * (pipeline, status) pairs for a stage filter. A status without pipeline
+ * matches it in every pipeline that has it (won=142 and lost=143 exist in all);
+ * a pipeline without status means any stage of that pipeline.
+ */
+function stagePairs(
+  context: EnrichmentContext,
+  pipelineId: number | undefined,
+  statusId: number | undefined,
+): Array<{ pipelineId: number; statusId: number }> | string | undefined {
+  if (pipelineId === undefined && statusId === undefined) return undefined;
+  if (pipelineId !== undefined && statusId !== undefined) return [{ pipelineId, statusId }];
+  const pairs: Array<{ pipelineId: number; statusId: number }> = [];
+  for (const [id, pipeline] of context.pipelines) {
+    if (pipelineId !== undefined && id !== pipelineId) continue;
+    for (const status of pipeline.statuses.keys()) {
+      if (statusId === undefined || status === statusId)
+        pairs.push({ pipelineId: id, statusId: status });
+    }
+  }
+  if (pairs.length === 0) {
+    return pipelineId !== undefined
+      ? `Pipeline ${pipelineId} desconhecido ou sem etapas visíveis; confira com get_pipelines.`
+      : `Etapa ${statusId} não encontrada em nenhum pipeline; informe também o pipeline_id.`;
+  }
+  return pairs;
+}
+
+function optionalNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function isEventEntityType(value: unknown): value is KommoEventEntityType {
+  return value === 'tasks' || isEntityType(value);
+}
 
 async function normalizeOptions(kommoAPI: KommoAPI): Promise<NormalizeOptions> {
   const context =
@@ -454,6 +548,96 @@ export async function executeTool(
         return errorResult('Requer bot_id, entity_id (números) e entity_type="leads".');
       }
       return textResult(await kommoAPI.stopSalesbot(botId, entityId, entityType));
+    }
+
+    case 'get_events': {
+      const entityType = args?.entity_type;
+      if (entityType !== undefined && !isEventEntityType(entityType)) {
+        return errorResult('entity_type deve ser leads, contacts, companies ou tasks.');
+      }
+      let data;
+      try {
+        data = await kommoAPI.listEvents({
+          entityType,
+          entityIds: numberList(args?.entity_ids ?? args?.entity_id),
+          types: stringList(args?.types),
+          createdBy: numberList(args?.created_by),
+          createdFrom: args?.created_from as string | undefined,
+          createdTo: args?.created_to as string | undefined,
+          limit: typeof args?.limit === 'number' ? args.limit : undefined,
+          page: typeof args?.page === 'number' ? args.page : undefined,
+        });
+      } catch (error) {
+        // Validation errors raised before any request reach the model verbatim.
+        if (error instanceof Error && !('isAxiosError' in error)) return errorResult(error.message);
+        throw error;
+      }
+      const options = await normalizeOptions(kommoAPI);
+      const events = data?._embedded?.events ?? [];
+      const fields = hasCustomFieldEvents(events)
+        ? await fieldDefinitions(kommoAPI, events)
+        : undefined;
+      return textResult(
+        normalizeEventList(data, {
+          context: options.context,
+          hiddenFields: options.hiddenFields ?? new Set(),
+          fields,
+        }),
+      );
+    }
+
+    case 'get_lead_stage_changes': {
+      const options = await normalizeOptions(kommoAPI);
+      const pipelineId = optionalNumber(args?.pipeline_id);
+      const after = stagePairs(
+        options.context,
+        optionalNumber(args?.to_pipeline_id) ?? pipelineId,
+        optionalNumber(args?.to_status_id),
+      );
+      if (typeof after === 'string') return errorResult(after);
+      const before = stagePairs(
+        options.context,
+        optionalNumber(args?.from_pipeline_id) ??
+          (optionalNumber(args?.from_status_id) !== undefined ? pipelineId : undefined),
+        optionalNumber(args?.from_status_id),
+      );
+      if (typeof before === 'string') return errorResult(before);
+      let data;
+      try {
+        data = await kommoAPI.listEvents({
+          entityType: 'leads',
+          entityIds: numberList(args?.lead_ids ?? args?.lead_id),
+          types: ['lead_status_changed'],
+          createdBy: numberList(args?.created_by),
+          statusAfter: after,
+          statusBefore: before,
+          createdFrom: args?.created_from as string | undefined,
+          createdTo: args?.created_to as string | undefined,
+          limit: optionalNumber(args?.limit),
+          page: optionalNumber(args?.page),
+        });
+      } catch (error) {
+        if (error instanceof Error && !('isAxiosError' in error)) return errorResult(error.message);
+        throw error;
+      }
+      return textResult(normalizeStageChanges(data, options.context));
+    }
+
+    case 'get_event_types': {
+      const language = args?.language_code;
+      if (
+        language !== undefined &&
+        (typeof language !== 'string' || !/^[a-z]{2}$/.test(language))
+      ) {
+        return errorResult('language_code deve ser um código de 2 letras (ex.: en, es, pt).');
+      }
+      const hiddenFields = parseHiddenFields(process.env.KOMMO_HIDDEN_FIELDS);
+      const types = await kommoAPI.getEventTypes(language);
+      const fields =
+        hiddenFields.size > 0
+          ? await fieldDefinitions(kommoAPI, [], ['leads', 'contacts', 'companies'])
+          : undefined;
+      return textResult({ event_types: visibleEventTypes(types, { hiddenFields, fields }) });
     }
 
     case 'ask_kommo':

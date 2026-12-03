@@ -260,6 +260,9 @@ test('every advertised tool has an executable handler', async () => {
     run_salesbot: { bot_id: 1, entity_id: 1, entity_type: 'leads' },
     stop_salesbot: { bot_id: 1, entity_id: 1, entity_type: 'leads' },
     ask_kommo: { question: 'ajuda' },
+    get_lead_stage_changes: { lead_ids: [1] },
+    get_events: { entity_type: 'leads', entity_ids: [1] },
+    get_event_types: {},
   };
   const api = new Proxy(
     {},

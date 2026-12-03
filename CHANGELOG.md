@@ -16,6 +16,11 @@ e este projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ### Adicionado
 
+- Histórico de eventos, somente leitura: `get_lead_stage_changes` (mudanças de etapa com
+  pipeline/etapa de origem e destino por nome, autor e data; filtros por lead, etapa,
+  usuário e período), `get_events` (`/api/v4/events` com valores antes/depois legíveis) e
+  `get_event_types`. Mudanças de campos em `KOMMO_HIDDEN_FIELDS` são omitidas (fail closed).
+  Erro 402 do Kommo (conta não paga/plano) é informado explicitamente.
 - Notas de domínio da implantação (`KOMMO_DOMAIN_NOTES_FILE`): texto com as convenções da
   empresa (pipelines/etapas → processamento, vendas, agendamentos; vocabulário) enviado a
   todo cliente MCP como `instructions` e no resource `kommo://domain-notes`.
