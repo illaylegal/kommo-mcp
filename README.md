@@ -410,6 +410,8 @@ Sugestões rápidas:
 
 ## Segurança
 
+Acesso restrito à equipe com login Google Workspace e um token Kommo por pessoa: veja [docs/OAUTH.md](docs/OAUTH.md).
+
 Para reportar vulnerabilidades, envie um e-mail para
 [miguel.bastos@cosolutions.com.br](mailto:miguel.bastos@cosolutions.com.br).
 O processo está em [SECURITY.md](SECURITY.md). **Não** abra issues públicas

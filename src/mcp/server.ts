@@ -6,6 +6,23 @@ import { MCP_TOOLS } from './tool-definitions.js';
 import { executeTool } from './tool-handlers.js';
 import { MCP_RESOURCES, readResource } from './resources.js';
 import { MCP_PROMPTS, getPromptMessages } from './prompts.js';
+import type { StaffPrincipal } from '../auth/oauth.js';
+
+export interface KommoMcpServerOptions {
+  /** Authenticated staff member (HTTP + OAuth). Undefined for stdio / static-token mode. */
+  principal?: StaffPrincipal;
+  /** Structured audit sink; receives metadata only, never CRM payloads or tokens. */
+  audit?: (event: Record<string, unknown>) => void;
+}
+
+/** Numeric identifiers only, so the audit trail never copies CRM content. */
+function auditIds(args: Record<string, unknown>): Record<string, number> {
+  const ids: Record<string, number> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if ((key === 'id' || key.endsWith('_id')) && typeof value === 'number') ids[key] = value;
+  }
+  return ids;
+}
 
 const WRITE_TOOLS = new Set([
   'create_lead',
@@ -56,7 +73,11 @@ function safeToolError(error: unknown) {
   };
 }
 
-export function createKommoMcpServer(kommoAPI: KommoAPI): McpServer {
+export function createKommoMcpServer(
+  kommoAPI: KommoAPI,
+  options: KommoMcpServerOptions = {},
+): McpServer {
+  const { principal, audit } = options;
   const server = new McpServer({
     name: 'kommo-mcp-server',
     version: '3.0.0',
@@ -102,6 +123,24 @@ export function createKommoMcpServer(kommoAPI: KommoAPI): McpServer {
             isError: true,
           };
         }
+        if (isWrite && principal && !principal.canWrite) {
+          audit?.({
+            event: 'tool_denied',
+            email: principal.email,
+            agent: principal.agentName,
+            tool: tool.name,
+            reason: 'missing kommo:write',
+          });
+          return {
+            content: [
+              {
+                type: 'text' as const,
+                text: 'Sua conta não tem permissão de escrita (escopo kommo:write) neste servidor.',
+              },
+            ],
+            isError: true,
+          };
+        }
         if (isWrite && writeConfirmationRequired() && args.confirm !== true) {
           return {
             content: [
@@ -115,9 +154,36 @@ export function createKommoMcpServer(kommoAPI: KommoAPI): McpServer {
         }
         const toolArgs = { ...args };
         delete toolArgs.confirm;
+        const auditBase = principal
+          ? {
+              email: principal.email,
+              agent: principal.agentName,
+              client: principal.clientId.startsWith('https://')
+                ? principal.clientId
+                : `dcr:${principal.clientId.slice(-8)}`,
+            }
+          : {};
         try {
-          return await executeTool(kommoAPI, tool.name, toolArgs);
+          const result = await executeTool(kommoAPI, tool.name, toolArgs);
+          audit?.({
+            event: 'tool_call',
+            ...auditBase,
+            tool: tool.name,
+            write: isWrite,
+            ids: auditIds(toolArgs),
+            ok: !result.isError,
+          });
+          return result;
         } catch (error) {
+          audit?.({
+            event: 'tool_call',
+            ...auditBase,
+            tool: tool.name,
+            write: isWrite,
+            ids: auditIds(toolArgs),
+            ok: false,
+            status: axios.isAxiosError(error) ? (error.response?.status ?? null) : null,
+          });
           return safeToolError(error);
         }
       },

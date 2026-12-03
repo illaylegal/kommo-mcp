@@ -107,3 +107,6 @@ server.log
 # Test files
 test-results/
 coverage/
+
+# Staff registry with per-user Kommo tokens
+staff.json

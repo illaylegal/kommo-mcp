@@ -1,0 +1,11 @@
+{
+  "ana@example.com": {
+    "agent_name": "Agente de Ana",
+    "kommo_token": "replace-with-ana-long-lived-kommo-token",
+    "write": true
+  },
+  "rui@example.com": {
+    "agent_name": "Agente de Rui",
+    "kommo_token": "replace-with-rui-long-lived-kommo-token"
+  }
+}

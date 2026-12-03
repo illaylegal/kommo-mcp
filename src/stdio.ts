@@ -5,12 +5,16 @@ import dotenv from 'dotenv';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { KommoAPI } from './kommo-api.js';
 import { createKommoMcpServer, writeConfirmationRequired } from './mcp/server.js';
-import { validateRuntimeConfig } from './http-streamable.js';
+import { describeError, validateRuntimeConfig } from './http-streamable.js';
 
 dotenv.config({ quiet: true });
 
 export function startStdioServer() {
   const configIssues = validateRuntimeConfig();
+  // stdio is single-user: it always runs with one local Kommo token.
+  if (!process.env.KOMMO_ACCESS_TOKEN && !configIssues.includes('KOMMO_ACCESS_TOKEN is required')) {
+    configIssues.push('KOMMO_ACCESS_TOKEN is required');
+  }
   if (configIssues.length > 0) throw new Error(configIssues.join('; '));
   if (!writeConfirmationRequired()) {
     console.warn(
@@ -29,7 +33,8 @@ export function startStdioServer() {
 
   return serveStdio(() => createKommoMcpServer(kommoAPI), {
     legacy: 'serve',
-    onerror: (error) => console.error(`[${new Date().toISOString()}] MCP stdio error`, error),
+    onerror: (error) =>
+      console.error(`[${new Date().toISOString()}] MCP stdio error: ${describeError(error)}`),
   });
 }
 

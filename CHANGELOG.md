@@ -7,8 +7,20 @@ e este projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Segurança
+
+- `KOMMO_BASE_URL` restrito a `*.kommo.com` (`KOMMO_ALLOWED_HOST_SUFFIXES` para
+  sobrescrever), evitando envio do token a hosts arbitrários.
+- Logs de erro não despejam mais objetos de erro do axios (que carregam o header
+  `Authorization`).
+
 ### Adicionado
 
+- OAuth 2.1 com login Google Workspace (opcional, `GOOGLE_CLIENT_ID`): o servidor
+  HTTP vira recurso protegido e servidor de autorização (PRM, metadata RFC 8414,
+  DCR, Client ID Metadata Documents, PKCE S256). Cada membro da equipe usa seu
+  próprio token Kommo ("Agente de <Nome>") via `MCP_STAFF_FILE`, com papéis
+  leitura/escrita e log de auditoria por usuário. Ver `docs/OAUTH.md`.
 - Tools de domínio: `get/create/update_contact`, `get/create/update_company`,
   `get/update_task`, `search_entities` e `link_entities`.
 - Modo `MCP_READ_ONLY` para bloquear tools de escrita em demos/exploração.
