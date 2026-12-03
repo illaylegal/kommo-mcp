@@ -72,3 +72,28 @@ test('sales questions with period do a single getAllLeads and keep category filt
   await handleAskKommo(api, 'vendas de hoje');
   assert.deepEqual(calls, ['getAllLeads']);
 });
+
+test('lead cache is isolated per Kommo client (per staff member)', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const clientFor = (id, name) => ({
+    calls: 0,
+    async getAllLeads() {
+      this.calls += 1;
+      return [
+        { id, name, price: 10, status_id: 142, pipeline_id: 1, created_at: now, closed_at: now },
+      ];
+    },
+  });
+  const ana = clientFor(1, 'Lead visível só para Ana');
+  const rui = clientFor(2, 'Lead do Rui');
+
+  await handleAskKommo(ana, 'vendas de hoje');
+  const result = await handleAskKommo(rui, 'vendas de hoje');
+  const payload = JSON.parse(result.content[0].text);
+
+  assert.equal(rui.calls, 1, 'second staff member must not hit the first one’s cache');
+  assert.deepEqual(
+    payload.agent_response.citations.map((citation) => citation.id),
+    [2],
+  );
+});
