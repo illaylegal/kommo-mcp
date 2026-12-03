@@ -10,6 +10,7 @@ import {
 } from '../kommo-api.js';
 import { handleAskKommo } from '../ask-kommo.js';
 import type { McpToolResult } from './types.js';
+import { buildLeadPayload, LeadInputError } from './lead-input.js';
 import { compactDefinitions, readableCustomFields } from './custom-fields.js';
 import { normalizeResponse, parseHiddenFields, type NormalizeOptions } from './normalize.js';
 
@@ -48,6 +49,16 @@ function errorResult(message: string): McpToolResult {
     content: [{ type: 'text', text: message }],
     isError: true,
   };
+}
+
+/** Input that cannot be resolved without guessing goes back to the model, not to Kommo. */
+async function withLeadInput(run: () => Promise<McpToolResult>): Promise<McpToolResult> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof LeadInputError) return errorResult(error.message);
+    throw error;
+  }
 }
 
 function isEntityType(value: unknown): value is KommoEntityType {
@@ -109,23 +120,35 @@ export async function executeTool(
     case 'create_lead': {
       const name = args?.name;
       if (typeof name !== 'string') return errorResult('Requer name (texto).');
-      const createData: Partial<KommoLead> = { name };
-      if (typeof args?.price === 'number') createData.price = args.price;
-      if (typeof args?.status_id === 'number') createData.status_id = args.status_id;
-      if (typeof args?.pipeline_id === 'number') createData.pipeline_id = args.pipeline_id;
-      return textResult(await kommoAPI.createLead(createData));
+      return withLeadInput(async () => {
+        const input = await buildLeadPayload(kommoAPI, args ?? {}, 'create');
+        const lead = await kommoAPI.createLead(input.payload as Partial<KommoLead>);
+        return textResult({ lead, resolved: input.resolved });
+      });
     }
 
     case 'update_lead': {
       const id = args?.id as number;
       if (typeof id !== 'number') return errorResult('Requer id (número).');
-      const updateData: Partial<KommoLead> = {};
-      if (typeof args?.name === 'string') updateData.name = args.name;
-      if (typeof args?.price === 'number') updateData.price = args.price;
-      if (typeof args?.status_id === 'number') updateData.status_id = args.status_id;
-      if (typeof args?.pipeline_id === 'number') updateData.pipeline_id = args.pipeline_id;
-      if (typeof args?.loss_reason_id === 'number') updateData.loss_reason_id = args.loss_reason_id;
-      return textResult(await kommoAPI.updateLead(id, updateData));
+      return withLeadInput(async () => {
+        const input = await buildLeadPayload(kommoAPI, args ?? {}, 'update');
+        if (Object.keys(input.payload).length === 0 && input.links.length === 0) {
+          return errorResult('Nada para atualizar: informe ao menos um campo além de id.');
+        }
+        const lead =
+          Object.keys(input.payload).length > 0
+            ? await kommoAPI.updateLead(id, input.payload as Partial<KommoLead>)
+            : undefined;
+        const linked =
+          input.links.length > 0
+            ? await kommoAPI.linkEntities('leads', id, input.links)
+            : undefined;
+        return textResult({
+          ...(lead !== undefined ? { lead } : {}),
+          ...(linked !== undefined ? { linked } : {}),
+          resolved: input.resolved,
+        });
+      });
     }
 
     case 'move_lead': {

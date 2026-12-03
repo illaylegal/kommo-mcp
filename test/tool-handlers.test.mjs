@@ -92,7 +92,7 @@ test('create_lead forwards only the supplied payload', async () => {
   const result = await executeTool(api, 'create_lead', payload);
 
   assert.deepEqual(calls, [expectedPayload]);
-  assert.deepEqual(resultData(result), { id: 101, ...expectedPayload });
+  assert.deepEqual(resultData(result), { lead: { id: 101, ...expectedPayload }, resolved: {} });
 });
 
 test('write tool schemas reject undeclared properties', () => {
