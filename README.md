@@ -268,6 +268,19 @@ pela tela de Connectors.
 | `pin_note`   | Fixar nota                           |
 | `unpin_note` | Desafixar nota                       |
 
+### Histórico de eventos (somente leitura)
+
+| Tool                     | Descrição                                                                                             |
+| ------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `get_lead_stage_changes` | Mudanças de etapa de leads: lead, quando, quem, de/para pipeline e etapa por nome                     |
+| `get_events`             | Histórico geral (`/api/v4/events`) por entidade, tipo, autor e período; valores antes/depois legíveis |
+| `get_event_types`        | Códigos de tipo de evento da conta (`/api/v4/events/types`)                                           |
+
+Mudanças de campos listados em `KOMMO_HIDDEN_FIELDS` são omitidas do histórico (o resultado informa
+`omitted_hidden_field_events`); se as definições de campos não puderem ser carregadas e houver campos
+ocultos por nome, todas as mudanças de campos personalizados são omitidas. O Kommo só devolve os
+eventos que o usuário do token pode ver.
+
 ### Motivos de perda e Salesbot
 
 | Tool               | Descrição                                                     |

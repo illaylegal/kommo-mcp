@@ -283,6 +283,52 @@ export interface KommoLossReason {
 
 export type KommoEntityType = 'leads' | 'contacts' | 'companies';
 
+/** Entities whose history GET /api/v4/events can filter on (plural, as in the rest of the API). */
+export type KommoEventEntityType = 'leads' | 'contacts' | 'companies' | 'tasks';
+
+export const EVENT_ENTITY_CODES: Record<KommoEventEntityType, string> = {
+  leads: 'lead',
+  contacts: 'contact',
+  companies: 'company',
+  tasks: 'task',
+};
+
+export interface EventListOptions {
+  entityType?: KommoEventEntityType;
+  entityIds?: number[];
+  types?: string[];
+  createdBy?: number[];
+  /** lead_status_changed only: stage the lead moved into / out of (any pair matches). */
+  statusAfter?: Array<{ pipelineId: number; statusId: number }>;
+  statusBefore?: Array<{ pipelineId: number; statusId: number }>;
+  /** YYYY-MM-DD, inclusive, in the account's business timezone. */
+  createdFrom?: string;
+  createdTo?: string;
+  limit?: number;
+  page?: number;
+}
+
+export interface KommoEvent {
+  id: string;
+  type: string;
+  entity_id?: number;
+  entity_type?: string;
+  created_by?: number;
+  created_at?: number;
+  value_after?: unknown[];
+  value_before?: unknown[];
+  account_id?: number;
+  _embedded?: { entity?: Record<string, unknown> };
+}
+
+export interface KommoEventType {
+  key?: string;
+  type?: number | string;
+  lang?: string;
+  color?: string | null;
+  [key: string]: unknown;
+}
+
 export interface KommoNote {
   id?: number;
   entity_id?: number;
@@ -948,6 +994,111 @@ export class KommoAPI {
         .sort((a, b) => b.revenue - a.revenue)
         .slice(0, 5),
     };
+  }
+
+  // ===== EVENTOS (histórico) =====
+
+  /**
+   * Builds GET /api/v4/events query parameters. Validates the constraints Kommo
+   * enforces server-side (entity_id needs exactly one entity; at most 10 ids
+   * or users) so the model gets a precise error instead of an opaque 400.
+   */
+  async buildEventListParams(options: EventListOptions): Promise<KommoQueryParams> {
+    const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 100);
+    const page = Math.max(Math.trunc(options.page ?? 1), 1);
+    const params: KommoQueryParams = { limit, page };
+    if (options.entityType) {
+      params['filter[entity]'] = EVENT_ENTITY_CODES[options.entityType];
+      // Linked entity names, so the model need not fetch each entity.
+      if (options.entityType !== 'tasks') {
+        params.with = `${EVENT_ENTITY_CODES[options.entityType]}_name`;
+      }
+    }
+    if (options.entityIds && options.entityIds.length > 0) {
+      if (!options.entityType) {
+        throw new Error('entity_ids exige entity_type: a API do Kommo filtra ids de um só tipo.');
+      }
+      if (options.entityIds.length > 10) {
+        throw new Error('entity_ids aceita no máximo 10 ids por consulta.');
+      }
+      params['filter[entity_id]'] = options.entityIds.join(',');
+    }
+    if (options.types && options.types.length > 0) {
+      if (options.types.length > 10) throw new Error('types aceita no máximo 10 tipos.');
+      const perField = options.types.filter((type) =>
+        /^custom_field_\d+_value_changed$/.test(type),
+      );
+      if (perField.length > 0 && options.types.length > 1) {
+        throw new Error(
+          'custom_field_<id>_value_changed não pode ser combinado com outros tipos (restrição do Kommo).',
+        );
+      }
+      params['filter[type]'] = options.types.join(',');
+    }
+    if (options.createdBy && options.createdBy.length > 0) {
+      if (options.createdBy.length > 10) {
+        throw new Error('created_by aceita no máximo 10 usuários.');
+      }
+      params['filter[created_by]'] = options.createdBy.join(',');
+    }
+    for (const [side, pairs] of [
+      ['value_after', options.statusAfter],
+      ['value_before', options.statusBefore],
+    ] as const) {
+      if (!pairs || pairs.length === 0) continue;
+      if (pairs.length > 50) throw new Error('Filtro de etapas excede 50 combinações.');
+      pairs.forEach((pair, index) => {
+        params[`filter[${side}][leads_statuses][${index}][pipeline_id]`] = pair.pipelineId;
+        params[`filter[${side}][leads_statuses][${index}][status_id]`] = pair.statusId;
+      });
+    }
+    if (options.createdFrom || options.createdTo) {
+      const timezone = this.getBusinessTimezone(await this.getAccount());
+      if (options.createdFrom) {
+        params['filter[created_at][from]'] = zonedStartOfDay(
+          parseCalendarDate(options.createdFrom),
+          timezone,
+        );
+      }
+      if (options.createdTo) {
+        params['filter[created_at][to]'] =
+          zonedStartOfDay(addCalendarDays(parseCalendarDate(options.createdTo), 1), timezone) - 1;
+      }
+    }
+    return params;
+  }
+
+  /** Events (history) visible to the token's user. Kommo answers 204 when none match. */
+  async listEvents(options: EventListOptions = {}): Promise<{
+    _page?: number;
+    _links?: { next?: unknown };
+    _embedded: { events: KommoEvent[] };
+  }> {
+    const params = await this.buildEventListParams(options);
+    const response = await this.client.get('/api/v4/events', { params });
+    const data = response.data as
+      | { _page?: number; _links?: { next?: unknown }; _embedded?: { events?: KommoEvent[] } }
+      | undefined;
+    if (!data || typeof data !== 'object') return { _embedded: { events: [] } };
+    return { ...data, _embedded: { events: data._embedded?.events ?? [] } };
+  }
+
+  private eventTypesCache = new Map<string, { expiresAt: number; types: KommoEventType[] }>();
+
+  /** Event type catalogue (cached 1 h per client and language). */
+  async getEventTypes(languageCode?: string): Promise<KommoEventType[]> {
+    const key = languageCode ?? '';
+    const cached = this.eventTypesCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.types;
+    const response = await this.client.get('/api/v4/events/types', {
+      params: languageCode ? { language_code: languageCode } : undefined,
+    });
+    const data = response.data as { _embedded?: Record<string, unknown> } | undefined;
+    const embedded = data?._embedded ?? {};
+    const list = embedded.events_types ?? embedded.event_types ?? embedded.types;
+    const types = Array.isArray(list) ? (list as KommoEventType[]) : [];
+    this.eventTypesCache.set(key, { expiresAt: Date.now() + 60 * 60_000, types });
+    return types;
   }
 
   // ===== NOTAS =====
