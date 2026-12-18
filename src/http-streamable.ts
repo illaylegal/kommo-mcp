@@ -9,6 +9,11 @@ import { KommoAPI, type KommoConfig } from './kommo-api.js';
 import { OAuthService, loadOAuthConfig, type StaffPrincipal } from './auth/oauth.js';
 import { StaffRegistry } from './auth/staff-registry.js';
 import { DomainNotes } from './domain-notes.js';
+import {
+  CONVERSATION_TOOLS,
+  createConvosaverFromEnv,
+  type ConvosaverClient,
+} from './conversations.js';
 import { MCP_TOOLS } from './mcp/tool-definitions.js';
 import { MCP_RESOURCES } from './mcp/resources.js';
 import { MCP_PROMPTS } from './mcp/prompts.js';
@@ -45,6 +50,8 @@ interface AppOptions {
   domainNotes?: { get(): string };
   /** Audit sink override; defaults to one JSON line per event on stderr. */
   audit?: (event: Record<string, unknown>) => void;
+  /** Chat archive client; defaults to one built from CONVOSAVER_URL when set. null disables. */
+  convosaver?: ConvosaverClient | null;
 }
 
 const DEFAULT_KOMMO_HOST_SUFFIXES = ['.kommo.com'];
@@ -104,6 +111,13 @@ export function validateRuntimeConfig(env: NodeJS.ProcessEnv = process.env): str
   // With OAuth, each staff member's own Kommo token comes from MCP_STAFF_FILE.
   if (!env.KOMMO_ACCESS_TOKEN && !env.GOOGLE_CLIENT_ID) {
     issues.push('KOMMO_ACCESS_TOKEN is required');
+  }
+  if (env.CONVOSAVER_URL) {
+    try {
+      createConvosaverFromEnv(env);
+    } catch (error) {
+      issues.push(error instanceof Error ? error.message : 'CONVOSAVER_URL is invalid');
+    }
   }
   if (env.KOMMO_TIMEOUT_MS) {
     const timeoutMs = Number(env.KOMMO_TIMEOUT_MS);
@@ -249,6 +263,16 @@ export function createApp(options: AppOptions = {}) {
     (process.env.KOMMO_DOMAIN_NOTES_FILE
       ? new DomainNotes(process.env.KOMMO_DOMAIN_NOTES_FILE, logger.warn)
       : undefined);
+  // An invalid archive config is reported by /ready; the Kommo tools keep working.
+  let convosaver: ConvosaverClient | undefined;
+  if (options.convosaver !== undefined) convosaver = options.convosaver ?? undefined;
+  else {
+    try {
+      convosaver = createConvosaverFromEnv();
+    } catch {
+      convosaver = undefined;
+    }
+  }
   // One Kommo client per staff token ("Agente de <Name>" integration).
   const staffClients = new Map<string, KommoAPI>();
   function kommoFor(principal: StaffPrincipal | undefined): KommoAPI {
@@ -327,6 +351,7 @@ export function createApp(options: AppOptions = {}) {
         principal,
         audit: logger.audit,
         domainNotes: domainNotes?.get(),
+        convosaver,
       });
     },
     {
@@ -370,7 +395,7 @@ export function createApp(options: AppOptions = {}) {
       version: SERVER_VERSION,
       protocol_version: MODERN_MCP_PROTOCOL_VERSION,
       legacy_protocol_compatibility: true,
-      tools_count: MCP_TOOLS.length,
+      tools_count: MCP_TOOLS.length + (convosaver ? CONVERSATION_TOOLS.length : 0),
       resources_count: MCP_RESOURCES.length,
       prompts_count: MCP_PROMPTS.length,
       read_only: isReadOnlyMode(),

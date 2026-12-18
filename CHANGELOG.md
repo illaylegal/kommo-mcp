@@ -16,6 +16,10 @@ e este projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ### Adicionado
 
+- Chat conversation search (`search_conversations`, `get_conversation`) over the
+  convosaver Kommo Mirror archive: client chats and internal employee messages in
+  cards, with kind, card and date filters. Enabled by `CONVOSAVER_URL` and
+  `CONVOSAVER_API_KEY`; see `docs/CONVERSATIONS.md`.
 - Histórico de eventos, somente leitura: `get_lead_stage_changes` (mudanças de etapa com
   pipeline/etapa de origem e destino por nome, autor e data; filtros por lead, etapa,
   usuário e período), `get_events` (`/api/v4/events` com valores antes/depois legíveis) e

@@ -563,6 +563,21 @@ export class KommoAPI {
     return timezone;
   }
 
+  /**
+   * Unix bounds of calendar dates (YYYY-MM-DD, inclusive) in the account's
+   * business timezone, as used by the Kommo date filters.
+   */
+  async calendarRange(from?: string, to?: string): Promise<{ from?: number; to?: number }> {
+    if (!from && !to) return {};
+    const timezone = this.getBusinessTimezone(await this.getAccount());
+    return {
+      ...(from ? { from: zonedStartOfDay(parseCalendarDate(from), timezone) } : {}),
+      ...(to
+        ? { to: zonedStartOfDay(addCalendarDays(parseCalendarDate(to), 1), timezone) - 1 }
+        : {}),
+    };
+  }
+
   // Leads methods
   async getLeads(params?: KommoQueryParams): Promise<{ _embedded: { leads: KommoLead[] } }> {
     const response = await this.client.get('/api/v4/leads', { params });
