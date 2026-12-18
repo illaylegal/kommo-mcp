@@ -40,6 +40,13 @@ path below with the absolute path to your clone:
 For Docker, remote HTTP deployment, the complete tool catalog and security
 guidance, read the [Portuguese documentation](README.md).
 
+## Chat conversations
+
+With `CONVOSAVER_URL` and `CONVOSAVER_API_KEY` set, the server adds read-only
+`search_conversations` and `get_conversation` tools over the chat archive of
+the convosaver Kommo Mirror (client chats and internal messages in cards). See
+[docs/CONVERSATIONS.md](docs/CONVERSATIONS.md).
+
 ## Safety
 
 Remote deployments require an MCP authentication token and TLS termination.

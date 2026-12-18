@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { KommoAPI } from './kommo-api.js';
 import { DomainNotes } from './domain-notes.js';
+import { createConvosaverFromEnv } from './conversations.js';
 import { createKommoMcpServer, writeConfirmationRequired } from './mcp/server.js';
 import { describeError, validateRuntimeConfig } from './http-streamable.js';
 
@@ -38,11 +39,16 @@ export function startStdioServer() {
       )
     : undefined;
 
-  return serveStdio(() => createKommoMcpServer(kommoAPI, { domainNotes: domainNotes?.get() }), {
-    legacy: 'serve',
-    onerror: (error) =>
-      console.error(`[${new Date().toISOString()}] MCP stdio error: ${describeError(error)}`),
-  });
+  const convosaver = createConvosaverFromEnv();
+
+  return serveStdio(
+    () => createKommoMcpServer(kommoAPI, { domainNotes: domainNotes?.get(), convosaver }),
+    {
+      legacy: 'serve',
+      onerror: (error) =>
+        console.error(`[${new Date().toISOString()}] MCP stdio error: ${describeError(error)}`),
+    },
+  );
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) startStdioServer();

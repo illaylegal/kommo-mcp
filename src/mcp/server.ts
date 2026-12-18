@@ -8,6 +8,12 @@ import { MCP_RESOURCES, readResource } from './resources.js';
 import { MCP_PROMPTS, getPromptMessages } from './prompts.js';
 import type { StaffPrincipal } from '../auth/oauth.js';
 import { buildInstructions } from '../domain-notes.js';
+import {
+  CONVERSATION_TOOLS,
+  CONVERSATION_TOOL_NAMES,
+  executeConversationTool,
+  type ConvosaverClient,
+} from '../conversations.js';
 
 export interface KommoMcpServerOptions {
   /** Authenticated staff member (HTTP + OAuth). Undefined for stdio / static-token mode. */
@@ -16,6 +22,8 @@ export interface KommoMcpServerOptions {
   audit?: (event: Record<string, unknown>) => void;
   /** Deployment domain notes (KOMMO_DOMAIN_NOTES_FILE); sent as instructions + resource. */
   domainNotes?: string;
+  /** Chat archive (convosaver); its search tools are registered only when set. */
+  convosaver?: ConvosaverClient;
 }
 
 /** Numeric identifiers only, so the audit trail never copies CRM content. */
@@ -82,7 +90,7 @@ export function createKommoMcpServer(
   kommoAPI: KommoAPI,
   options: KommoMcpServerOptions = {},
 ): McpServer {
-  const { principal, audit, domainNotes } = options;
+  const { principal, audit, domainNotes, convosaver } = options;
   const instructions = buildInstructions(domainNotes ?? '');
   const server = new McpServer(
     {
@@ -109,7 +117,8 @@ export function createKommoMcpServer(
     );
   }
 
-  for (const tool of MCP_TOOLS) {
+  const tools = [...MCP_TOOLS, ...(convosaver ? CONVERSATION_TOOLS : [])];
+  for (const tool of tools) {
     const isWrite = WRITE_TOOLS.has(tool.name);
     const schema = isWrite
       ? {
@@ -189,7 +198,10 @@ export function createKommoMcpServer(
             }
           : {};
         try {
-          const result = await executeTool(kommoAPI, tool.name, toolArgs);
+          const result =
+            convosaver && CONVERSATION_TOOL_NAMES.has(tool.name)
+              ? await executeConversationTool(convosaver, kommoAPI, tool.name, toolArgs)
+              : await executeTool(kommoAPI, tool.name, toolArgs);
           audit?.({
             event: 'tool_call',
             ...auditBase,
