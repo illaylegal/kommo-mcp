@@ -269,8 +269,21 @@ export function createApp(options: AppOptions = {}) {
   else {
     try {
       convosaver = createConvosaverFromEnv();
-    } catch {
+    } catch (error) {
       convosaver = undefined;
+      logger.warn(
+        `Chat archive search disabled: ${error instanceof Error ? error.message : 'invalid configuration'}`,
+      );
+    }
+  }
+  // Startup posture: say whether the conversation tools are offered, and where they read from.
+  if (options.convosaver === undefined) {
+    if (convosaver && process.env.CONVOSAVER_URL) {
+      logger.warn(
+        `Chat archive search enabled (search_conversations, get_conversation) via ${new URL(process.env.CONVOSAVER_URL).origin}.`,
+      );
+    } else if (!process.env.CONVOSAVER_URL) {
+      logger.warn('CONVOSAVER_URL is not set; chat archive search tools are not offered.');
     }
   }
   // One Kommo client per staff token ("Agente de <Name>" integration).
