@@ -14,8 +14,15 @@ import {
 } from '../kommo-api.js';
 import { handleAskKommo } from '../ask-kommo.js';
 import type { McpToolResult } from './types.js';
-import { buildLeadPayload, LeadInputError } from './lead-input.js';
+import { buildLeadPayload, LeadInputError, resolveUser } from './lead-input.js';
 import { compactDefinitions, readableCustomFields } from './custom-fields.js';
+import {
+  currentFieldRules,
+  describeField,
+  missingRequiredFields,
+  resolveCustomFields,
+  visibleDefinitions,
+} from './field-schema.js';
 import { normalizeResponse, parseHiddenFields, type NormalizeOptions } from './normalize.js';
 import {
   hasCustomFieldEvents,
@@ -159,6 +166,76 @@ function isEntityType(value: unknown): value is KommoEntityType {
   return value === 'leads' || value === 'contacts' || value === 'companies';
 }
 
+/** Contact / company payload: plain fields plus schema-checked custom fields. */
+async function contactOrCompanyPayload(
+  kommoAPI: KommoAPI,
+  entityType: 'contacts' | 'companies',
+  args: Record<string, unknown> | undefined,
+): Promise<{ data: Record<string, unknown>; resolved?: Record<string, unknown> }> {
+  const data: Record<string, unknown> = {};
+  if (typeof args?.name === 'string') data.name = args.name;
+  if (entityType === 'contacts') {
+    if (typeof args?.first_name === 'string') data.first_name = args.first_name;
+    if (typeof args?.last_name === 'string') data.last_name = args.last_name;
+  }
+  const resolved: Record<string, unknown> = {};
+  const userRef = args?.responsible_user ?? args?.responsible_user_id;
+  if (userRef !== undefined) {
+    const user = await resolveUser(kommoAPI, userRef);
+    data.responsible_user_id = user.id;
+    resolved.responsible_user = user;
+  }
+  const fields = await resolveCustomFields(kommoAPI, entityType, args?.custom_fields);
+  if (fields) {
+    data.custom_fields_values = fields.values;
+    resolved.custom_fields = fields.applied;
+  }
+  return { data, ...(Object.keys(resolved).length > 0 ? { resolved } : {}) };
+}
+
+/**
+ * Refuses a stage change that would leave fields empty that Kommo requires in
+ * the target stage (the Kommo UI blocks it; the API does not). The caller can
+ * pass ignore_required_fields=true after confirming with the user.
+ */
+async function requiredFieldsCheck(
+  kommoAPI: KommoAPI,
+  args: Record<string, unknown> | undefined,
+  payload: Record<string, unknown>,
+  leadId: number | undefined,
+): Promise<McpToolResult | undefined> {
+  const statusId = payload.status_id;
+  if (typeof statusId !== 'number' || args?.ignore_required_fields === true) return undefined;
+  if (typeof kommoAPI.getCustomFields !== 'function') return undefined;
+  const definitions = visibleDefinitions(await kommoAPI.getCustomFields('leads'));
+  // Only read the lead when some field is required in that stage at all.
+  if (
+    !definitions.some((field) => field.required_statuses?.some((s) => s.status_id === statusId))
+  ) {
+    return undefined;
+  }
+  const current = leadId !== undefined ? await kommoAPI.getLead(leadId) : undefined;
+  const pipelineId =
+    typeof payload.pipeline_id === 'number' ? payload.pipeline_id : current?.pipeline_id;
+  // Not a stage change: the lead is already there.
+  if (current && current.status_id === statusId && current.pipeline_id === pipelineId) {
+    return undefined;
+  }
+  const missing = missingRequiredFields(
+    definitions,
+    { statusId, ...(typeof pipelineId === 'number' ? { pipelineId } : {}) },
+    (current as { custom_fields_values?: Array<{ field_id?: number; values?: unknown }> })
+      ?.custom_fields_values ?? undefined,
+    payload.custom_fields_values as Array<{ field_id: number; values: unknown }> | undefined,
+  );
+  if (missing.length === 0) return undefined;
+  return errorResult(
+    `Not changed: the target stage requires these fields, which would be empty: ${missing.join(', ')}. ` +
+      'Fill them via custom_fields in the same call (update_lead), or pass ignore_required_fields=true ' +
+      'only if the user explicitly accepts moving the lead without them.',
+  );
+}
+
 export async function executeTool(
   kommoAPI: KommoAPI,
   name: string,
@@ -170,11 +247,23 @@ export async function executeTool(
       const types: KommoEntityType[] = isEntityType(requested)
         ? [requested]
         : ['leads', 'contacts', 'companies'];
+      if (typeof args?.field === 'string' && args.field.trim()) {
+        return withLeadInput(async () =>
+          textResult(await describeField(kommoAPI, types[0], args.field as string)),
+        );
+      }
       const hiddenFields = parseHiddenFields(process.env.KOMMO_HIDDEN_FIELDS);
+      const rules = currentFieldRules();
       const entries = await Promise.all(
         types.map(
           async (type) =>
-            [type, compactDefinitions(await kommoAPI.getCustomFields(type), hiddenFields)] as const,
+            [
+              type,
+              compactDefinitions(await kommoAPI.getCustomFields(type), hiddenFields, {
+                entityType: type,
+                rules,
+              }),
+            ] as const,
         ),
       );
       return textResult(Object.fromEntries(entries));
@@ -216,6 +305,8 @@ export async function executeTool(
       if (typeof name !== 'string') return errorResult('Requer name (texto).');
       return withLeadInput(async () => {
         const input = await buildLeadPayload(kommoAPI, args ?? {}, 'create');
+        const blocked = await requiredFieldsCheck(kommoAPI, args, input.payload, undefined);
+        if (blocked) return blocked;
         const lead = await kommoAPI.createLead(input.payload as Partial<KommoLead>);
         return textResult({ lead, resolved: input.resolved });
       });
@@ -227,8 +318,10 @@ export async function executeTool(
       return withLeadInput(async () => {
         const input = await buildLeadPayload(kommoAPI, args ?? {}, 'update');
         if (Object.keys(input.payload).length === 0 && input.links.length === 0) {
-          return errorResult('Nada para atualizar: informe ao menos um campo além de id.');
+          return errorResult('Nothing to update: give at least one field besides id.');
         }
+        const blocked = await requiredFieldsCheck(kommoAPI, args, input.payload, id);
+        if (blocked) return blocked;
         const lead =
           Object.keys(input.payload).length > 0
             ? await kommoAPI.updateLead(id, input.payload as Partial<KommoLead>)
@@ -250,8 +343,15 @@ export async function executeTool(
       const statusId = args?.status_id as number;
       const pipelineId = args?.pipeline_id as number | undefined;
       if (typeof leadId !== 'number' || typeof statusId !== 'number') {
-        return errorResult('Requer lead_id e status_id (números).');
+        return errorResult('Requires lead_id and status_id (numbers).');
       }
+      const blocked = await requiredFieldsCheck(
+        kommoAPI,
+        args,
+        { status_id: statusId, ...(pipelineId ? { pipeline_id: pipelineId } : {}) },
+        leadId,
+      );
+      if (blocked) return blocked;
       if (pipelineId) {
         return textResult(await kommoAPI.moveLeadToPipeline(leadId, pipelineId, statusId));
       }
@@ -304,27 +404,25 @@ export async function executeTool(
 
     case 'create_contact': {
       const name = args?.name;
-      if (typeof name !== 'string') return errorResult('Requer name (texto).');
-      const createData: Partial<KommoContact> = { name };
-      if (typeof args?.first_name === 'string') createData.first_name = args.first_name;
-      if (typeof args?.last_name === 'string') createData.last_name = args.last_name;
-      if (typeof args?.responsible_user_id === 'number') {
-        createData.responsible_user_id = args.responsible_user_id;
-      }
-      return textResult(await kommoAPI.createContact(createData));
+      if (typeof name !== 'string') return errorResult('Requires name (text).');
+      return withLeadInput(async () => {
+        const { data, resolved } = await contactOrCompanyPayload(kommoAPI, 'contacts', args);
+        const contact = await kommoAPI.createContact(data as Partial<KommoContact>);
+        return textResult({ contact, ...(resolved ? { resolved } : {}) });
+      });
     }
 
     case 'update_contact': {
       const id = args?.id as number;
-      if (typeof id !== 'number') return errorResult('Requer id (número).');
-      const updateData: Partial<KommoContact> = {};
-      if (typeof args?.name === 'string') updateData.name = args.name;
-      if (typeof args?.first_name === 'string') updateData.first_name = args.first_name;
-      if (typeof args?.last_name === 'string') updateData.last_name = args.last_name;
-      if (typeof args?.responsible_user_id === 'number') {
-        updateData.responsible_user_id = args.responsible_user_id;
-      }
-      return textResult(await kommoAPI.updateContact(id, updateData));
+      if (typeof id !== 'number') return errorResult('Requires id (number).');
+      return withLeadInput(async () => {
+        const { data, resolved } = await contactOrCompanyPayload(kommoAPI, 'contacts', args);
+        if (Object.keys(data).length === 0) {
+          return errorResult('Nothing to update: give at least one field besides id.');
+        }
+        const contact = await kommoAPI.updateContact(id, data as Partial<KommoContact>);
+        return textResult({ contact, ...(resolved ? { resolved } : {}) });
+      });
     }
 
     case 'get_companies': {
@@ -349,23 +447,25 @@ export async function executeTool(
 
     case 'create_company': {
       const name = args?.name;
-      if (typeof name !== 'string') return errorResult('Requer name (texto).');
-      const createData: Partial<KommoCompany> = { name };
-      if (typeof args?.responsible_user_id === 'number') {
-        createData.responsible_user_id = args.responsible_user_id;
-      }
-      return textResult(await kommoAPI.createCompany(createData));
+      if (typeof name !== 'string') return errorResult('Requires name (text).');
+      return withLeadInput(async () => {
+        const { data, resolved } = await contactOrCompanyPayload(kommoAPI, 'companies', args);
+        const company = await kommoAPI.createCompany(data as Partial<KommoCompany>);
+        return textResult({ company, ...(resolved ? { resolved } : {}) });
+      });
     }
 
     case 'update_company': {
       const id = args?.id as number;
-      if (typeof id !== 'number') return errorResult('Requer id (número).');
-      const updateData: Partial<KommoCompany> = {};
-      if (typeof args?.name === 'string') updateData.name = args.name;
-      if (typeof args?.responsible_user_id === 'number') {
-        updateData.responsible_user_id = args.responsible_user_id;
-      }
-      return textResult(await kommoAPI.updateCompany(id, updateData));
+      if (typeof id !== 'number') return errorResult('Requires id (number).');
+      return withLeadInput(async () => {
+        const { data, resolved } = await contactOrCompanyPayload(kommoAPI, 'companies', args);
+        if (Object.keys(data).length === 0) {
+          return errorResult('Nothing to update: give at least one field besides id.');
+        }
+        const company = await kommoAPI.updateCompany(id, data as Partial<KommoCompany>);
+        return textResult({ company, ...(resolved ? { resolved } : {}) });
+      });
     }
 
     case 'get_tasks': {

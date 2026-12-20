@@ -11,6 +11,13 @@ const paginationProperties = {
   page: { type: 'number', description: 'Página para paginação (padrão: 1)' },
 };
 
+const CUSTOM_FIELDS_PROPERTY = {
+  type: 'object',
+  description:
+    'Custom field values keyed by field name, code or ID, e.g. {"NIF": "X1234", "Origen": "Web"}. Select fields take the option label; multiselect a list; checkbox true/false; numbers accept 1.500,50; dates YYYY-MM-DD or DD/MM/YYYY; phone/e-mail a string or {value, type: WORK|MOB|...}; null clears the field. Validated against the account schema and deployment rules (allowed codes, normalization, read-only fields); see get_custom_fields.',
+  additionalProperties: true,
+} as const;
+
 /** Fields shared by create_lead and update_lead (see src/mcp/lead-input.ts). */
 const LEAD_WRITE_PROPERTIES = {
   price: { type: 'number', description: 'Lead value (price)' },
@@ -27,11 +34,11 @@ const LEAD_WRITE_PROPERTIES = {
     description: 'Stage name within the given pipeline (needs pipeline or pipeline_id)',
   },
   loss_reason_id: { type: 'number', description: 'Loss reason ID (see get_loss_reasons)' },
-  custom_fields: {
-    type: 'object',
+  custom_fields: CUSTOM_FIELDS_PROPERTY,
+  ignore_required_fields: {
+    type: 'boolean',
     description:
-      'Custom field values keyed by field name, code or ID, e.g. {"NIF": "X1234", "Origen": "Web"}. Option fields take the option label; multiselect takes a list; dates take ISO 8601; null clears the field. See get_custom_fields.',
-    additionalProperties: true,
+      'Move to a stage even if fields Kommo requires there are empty. Only when the user explicitly accepts it.',
   },
   tags_to_add: { type: 'array', items: { type: 'string' }, description: 'Tag names to add' },
   tags_to_remove: {
@@ -53,11 +60,16 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: 'get_custom_fields',
     title: 'Campos personalizados',
     description:
-      "List this Kommo account's custom field definitions (name, type, code, allowed options) for leads, contacts and/or companies. Entity results show these fields under custom_fields keyed by field name.",
+      "List this Kommo account's custom field definitions (name, type, code, options, read_only, number of stages where Kommo requires the field, deployment rules) for leads, contacts and/or companies. Entity results show these fields under custom_fields keyed by field name. Pass field for one field's full detail.",
     inputSchema: {
       type: 'object',
       properties: {
         entity_type: { ...entityTypeProperty, description: 'Omit to get all three' },
+        field: {
+          type: 'string',
+          description:
+            'Name, code or ID of one field: returns its full detail (options, allowed values with labels, stages where it is required, whether it is writable). Uses entity_type, default leads.',
+        },
       },
       additionalProperties: false,
     },
@@ -151,13 +163,15 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'move_lead',
     title: 'Mover lead',
-    description: 'Mover lead para outro status ou pipeline',
+    description:
+      'Move a lead to another stage or pipeline. Refused if fields Kommo requires in the target stage are empty; fill them with update_lead (custom_fields + status in one call).',
     inputSchema: {
       type: 'object',
       properties: {
-        lead_id: { type: 'number', description: 'ID do lead' },
-        status_id: { type: 'number', description: 'ID do novo status' },
-        pipeline_id: { type: 'number', description: 'ID do novo pipeline (opcional)' },
+        lead_id: { type: 'number', description: 'Lead ID' },
+        status_id: { type: 'number', description: 'Target stage (status) ID' },
+        pipeline_id: { type: 'number', description: 'Target pipeline ID (optional)' },
+        ignore_required_fields: LEAD_WRITE_PROPERTIES.ignore_required_fields,
       },
       required: ['lead_id', 'status_id'],
       additionalProperties: false,
@@ -224,14 +238,19 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'create_contact',
     title: 'Criar contato',
-    description: 'Criar um novo contato no Kommo CRM',
+    description: 'Create a Kommo contact, including its custom fields (phone, e-mail, ...).',
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Nome completo do contato' },
-        first_name: { type: 'string', description: 'Primeiro nome' },
-        last_name: { type: 'string', description: 'Sobrenome' },
-        responsible_user_id: { type: 'number', description: 'ID do usuário responsável' },
+        name: { type: 'string', description: 'Full name' },
+        first_name: { type: 'string', description: 'First name' },
+        last_name: { type: 'string', description: 'Last name' },
+        responsible_user: {
+          type: ['string', 'number'],
+          description: 'Responsible user: Kommo user ID, full name or e-mail',
+        },
+        responsible_user_id: { type: 'number', description: 'Responsible user ID (alias)' },
+        custom_fields: CUSTOM_FIELDS_PROPERTY,
       },
       required: ['name'],
       additionalProperties: false,
@@ -240,15 +259,21 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'update_contact',
     title: 'Atualizar contato',
-    description: 'Atualizar um contato existente',
+    description:
+      'Update a Kommo contact: name, responsible user and custom fields. Only the fields given change.',
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'number', description: 'ID do contato' },
-        name: { type: 'string', description: 'Nome completo do contato' },
-        first_name: { type: 'string', description: 'Primeiro nome' },
-        last_name: { type: 'string', description: 'Sobrenome' },
-        responsible_user_id: { type: 'number', description: 'ID do usuário responsável' },
+        id: { type: 'number', description: 'Contact ID' },
+        name: { type: 'string', description: 'Full name' },
+        first_name: { type: 'string', description: 'First name' },
+        last_name: { type: 'string', description: 'Last name' },
+        responsible_user: {
+          type: ['string', 'number'],
+          description: 'Responsible user: Kommo user ID, full name or e-mail',
+        },
+        responsible_user_id: { type: 'number', description: 'Responsible user ID (alias)' },
+        custom_fields: CUSTOM_FIELDS_PROPERTY,
       },
       required: ['id'],
       additionalProperties: false,
@@ -281,12 +306,17 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'create_company',
     title: 'Criar empresa',
-    description: 'Criar uma nova empresa no Kommo CRM',
+    description: 'Create a Kommo company, including its custom fields.',
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Nome da empresa' },
-        responsible_user_id: { type: 'number', description: 'ID do usuário responsável' },
+        name: { type: 'string', description: 'Company name' },
+        responsible_user: {
+          type: ['string', 'number'],
+          description: 'Responsible user: Kommo user ID, full name or e-mail',
+        },
+        responsible_user_id: { type: 'number', description: 'Responsible user ID (alias)' },
+        custom_fields: CUSTOM_FIELDS_PROPERTY,
       },
       required: ['name'],
       additionalProperties: false,
@@ -295,13 +325,19 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'update_company',
     title: 'Atualizar empresa',
-    description: 'Atualizar uma empresa existente',
+    description:
+      'Update a Kommo company: name, responsible user and custom fields. Only the fields given change.',
     inputSchema: {
       type: 'object',
       properties: {
-        id: { type: 'number', description: 'ID da empresa' },
-        name: { type: 'string', description: 'Nome da empresa' },
-        responsible_user_id: { type: 'number', description: 'ID do usuário responsável' },
+        id: { type: 'number', description: 'Company ID' },
+        name: { type: 'string', description: 'Company name' },
+        responsible_user: {
+          type: ['string', 'number'],
+          description: 'Responsible user: Kommo user ID, full name or e-mail',
+        },
+        responsible_user_id: { type: 'number', description: 'Responsible user ID (alias)' },
+        custom_fields: CUSTOM_FIELDS_PROPERTY,
       },
       required: ['id'],
       additionalProperties: false,
