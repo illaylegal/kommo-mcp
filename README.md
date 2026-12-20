@@ -428,6 +428,10 @@ tipados (datas ISO no fuso da conta, números, booleanos, rótulos), telefones/e
 UTM em `tracking`, nomes de pipeline, etapa e usuário. `get_custom_fields` lista as definições.
 Campos sensíveis podem ser ocultados com `KOMMO_HIDDEN_FIELDS` (IDs, nomes ou códigos).
 
+Custom fields of leads, contacts and companies are writable by name, validated against the
+account schema, stage requirements and optional deployment rules: see
+[docs/CUSTOM_FIELDS.md](docs/CUSTOM_FIELDS.md).
+
 Defina em texto o que cada pipeline e etapa significa para a sua empresa (por exemplo
 "processamento", "vendas", "agendamentos") e o vocabulário interno. Aponte
 `KOMMO_DOMAIN_NOTES_FILE` para um arquivo Markdown (modelo: `domain-notes.example.md`).

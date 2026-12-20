@@ -16,6 +16,16 @@ e este projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ### Adicionado
 
+- Schema-aware custom field writes for leads, contacts and companies
+  (docs/CUSTOM_FIELDS.md): typed coercion (Spanish number format, dates in the account
+  timezone, phones/e-mails), read-only tracking fields, deployment rules
+  (`KOMMO_FIELD_RULES_FILE`: allowed codes, normalization, read-only fields, real-value
+  validators for tax IDs, postal codes, provinces, countries, amounts and placeholders), and
+  stage moves of leads with Sale > 0 refused while stage-required fields are empty or
+  rule-checked values are invalid.
+- Allowed procedure codes can come live from l'Eina's process type catalogue
+  (`EINA_URL`, `EINA_API_KEY`; new egress to that host only), with the static list as fallback.
+  `get_custom_fields` gains `field` for one field's full detail.
 - Chat conversation search (`search_conversations`, `get_conversation`) over the
   convosaver Kommo Mirror archive: client chats and internal employee messages in
   cards, with kind, card and date filters. Enabled by `CONVOSAVER_URL` and

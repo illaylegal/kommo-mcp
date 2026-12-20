@@ -1,9 +1,15 @@
-import type { KommoCustomFieldDefinition } from '../kommo-api.js';
+import type { KommoCustomFieldDefinition, KommoEntityType } from '../kommo-api.js';
+import { isReadOnly, ruleFor, type FieldRules } from './field-schema.js';
 
-/** Compact definition list for the model: name, type, code and allowed values. */
+/**
+ * Compact definition list for the model: name, type, code, allowed values,
+ * whether it can be written, in how many stages Kommo requires it, and the
+ * deployment's rule note. get_custom_fields(field=...) gives full detail.
+ */
 export function compactDefinitions(
   fields: KommoCustomFieldDefinition[],
   hiddenFields: Set<string> = new Set(),
+  options: { entityType?: KommoEntityType; rules?: FieldRules } = {},
 ) {
   return fields
     .filter(
@@ -12,15 +18,33 @@ export function compactDefinitions(
         !hiddenFields.has(field.name.toLowerCase()) &&
         !(field.code && hiddenFields.has(field.code.toLowerCase())),
     )
-    .map((field) => ({
-      id: field.id,
-      name: field.name,
-      type: field.type,
-      ...(field.code ? { code: field.code } : {}),
-      ...(field.enums && field.enums.length > 0
-        ? { options: field.enums.map((option) => ({ id: option.id, value: option.value })) }
-        : {}),
-    }));
+    .map((field) => {
+      const rule =
+        options.entityType && options.rules
+          ? ruleFor(options.rules, options.entityType, field)
+          : undefined;
+      const allowed = rule?.allowed
+        ? Array.isArray(rule.allowed)
+          ? rule.allowed.length
+          : Object.keys(rule.allowed).length
+        : 0;
+      const requiredIn = field.required_statuses?.length ?? 0;
+      return {
+        id: field.id,
+        name: field.name,
+        type: field.type,
+        ...(field.code ? { code: field.code } : {}),
+        ...(field.enums && field.enums.length > 0
+          ? { options: field.enums.map((option) => ({ id: option.id, value: option.value })) }
+          : {}),
+        ...(isReadOnly(field, rule) ? { read_only: true } : {}),
+        ...(requiredIn > 0 ? { required_in_stages: requiredIn } : {}),
+        ...(rule?.normalize ? { normalize: rule.normalize } : {}),
+        ...(rule?.format ? { format: rule.format } : {}),
+        ...(allowed > 0 ? { allowed_values: allowed } : {}),
+        ...(rule?.note ? { note: rule.note } : {}),
+      };
+    });
 }
 
 interface RawCustomFieldValue {

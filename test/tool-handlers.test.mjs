@@ -128,7 +128,7 @@ test('create_contact forwards only declared fields', async () => {
   });
 
   assert.deepEqual(calls, [{ name: 'Maria', first_name: 'Maria' }]);
-  assert.deepEqual(resultData(result), { id: 9, name: 'Maria', first_name: 'Maria' });
+  assert.deepEqual(resultData(result), { contact: { id: 9, name: 'Maria', first_name: 'Maria' } });
 });
 
 test('link_entities posts the documented payload', async () => {

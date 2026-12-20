@@ -68,6 +68,9 @@ function fakeApi() {
     async getPipelines() {
       return PIPELINES;
     },
+    async getLead(id) {
+      return { id, price: 0, pipeline_id: 20, status_id: 21 };
+    },
     async updateLead(id, data) {
       calls.update.push([id, data]);
       return { id, updated_at: 1 };
@@ -127,7 +130,7 @@ test('ambiguous, unknown and inactive users are refused without writing', async 
   }
   const api = fakeApi();
   const result = await executeTool(api, 'update_lead', { id: 1, responsible_user: 'Ana Lopez' });
-  assert.match(result.content[0].text, /ambíguo.*id 4.*id 5/);
+  assert.match(result.content[0].text, /ambiguous.*id 4.*id 5/);
 });
 
 test('pipeline and stage resolve by name; stage alone needs a pipeline', async () => {

@@ -1,5 +1,11 @@
-import type { KommoAPI, KommoCustomFieldDefinition, KommoUser } from '../kommo-api.js';
-import { parseHiddenFields } from './normalize.js';
+import type { KommoAPI, KommoUser } from '../kommo-api.js';
+import {
+  FieldInputError,
+  FieldInputError as LeadInputError,
+  fold,
+  resolveCustomFields,
+  type RawFieldValues,
+} from './field-schema.js';
 
 /**
  * Turns the model-friendly arguments of create_lead / update_lead into a
@@ -12,7 +18,8 @@ import { parseHiddenFields } from './normalize.js';
  * guessing raises a LeadInputError naming the candidates.
  */
 
-export class LeadInputError extends Error {}
+/** Same class as FieldInputError, so one catch handles both. */
+export { FieldInputError as LeadInputError };
 
 type Args = Record<string, unknown>;
 
@@ -26,10 +33,6 @@ export interface LeadPayload {
   }>;
   /** Names of what was resolved, echoed back so the model can confirm it. */
   resolved: Record<string, unknown>;
-}
-
-function fold(value: string): string {
-  return value.normalize('NFD').replace(/\p{M}/gu, '').trim().toLowerCase();
 }
 
 function isActive(user: KommoUser): boolean {
@@ -59,7 +62,7 @@ export async function resolveUser(
       matches = users.filter((user) => fold(user.name).includes(wanted));
     }
   } else {
-    throw new LeadInputError('responsible_user deve ser um ID, nome ou e-mail de usuário.');
+    throw new LeadInputError('responsible_user must be a user ID, name or e-mail.');
   }
   if (matches.length > 1) {
     const active = matches.filter(isActive);
@@ -67,17 +70,17 @@ export async function resolveUser(
   }
   if (matches.length === 0) {
     throw new LeadInputError(
-      `Usuário "${String(ref)}" não encontrado. Use get_users para ver os usuários da conta.`,
+      `User "${String(ref)}" not found. Use get_users to list the account's users.`,
     );
   }
   if (matches.length > 1) {
     throw new LeadInputError(
-      `"${String(ref)}" é ambíguo: ${matches.map(describeUser).join('; ')}. Indique o ID ou o e-mail.`,
+      `"${String(ref)}" is ambiguous: ${matches.map(describeUser).join('; ')}. Give the ID or e-mail.`,
     );
   }
   const [user] = matches;
   if (!isActive(user)) {
-    throw new LeadInputError(`O usuário ${describeUser(user)} está inativo no Kommo.`);
+    throw new LeadInputError(`User ${describeUser(user)} is inactive in Kommo.`);
   }
   return { id: user.id, name: user.name };
 }
@@ -107,11 +110,11 @@ function pickByName<T extends { id: number; name: string }>(
   if (matches.length === 1) return matches[0];
   if (matches.length === 0) {
     throw new LeadInputError(
-      `${label} "${ref}" não encontrado. Opções: ${items.map((item) => item.name).join(', ')}.`,
+      `${label} "${ref}" not found. Options: ${items.map((item) => item.name).join(', ')}.`,
     );
   }
   throw new LeadInputError(
-    `${label} "${ref}" é ambíguo: ${matches.map((item) => `${item.name} (id ${item.id})`).join('; ')}.`,
+    `${label} "${ref}" is ambiguous: ${matches.map((item) => `${item.name} (id ${item.id})`).join('; ')}.`,
   );
 }
 
@@ -133,10 +136,10 @@ async function resolvePipelineAndStatus(api: KommoAPI, args: Args, out: LeadPayl
     if (statusName !== undefined) {
       if (!pipeline) {
         throw new LeadInputError(
-          'Para indicar status por nome, informe também pipeline (nome) ou pipeline_id.',
+          'To give the stage by name, also give pipeline (name) or pipeline_id.',
         );
       }
-      const status = pickByName(pipeline.statuses, statusName, `Status em "${pipeline.name}"`);
+      const status = pickByName(pipeline.statuses, statusName, `Stage in "${pipeline.name}"`);
       statusId = status.id;
       out.resolved.status = status.name;
     }
@@ -146,110 +149,31 @@ async function resolvePipelineAndStatus(api: KommoAPI, args: Args, out: LeadPayl
   if (statusId !== undefined) out.payload.status_id = statusId;
 }
 
-function toUnixSeconds(value: unknown, fieldName: string): number {
-  if (typeof value === 'number') return value > 1e11 ? Math.floor(value / 1000) : value;
-  if (typeof value === 'string') {
-    const ms = Date.parse(value);
-    if (!Number.isNaN(ms)) return Math.floor(ms / 1000);
-  }
-  throw new LeadInputError(`"${fieldName}" espera uma data (ISO 8601 ou Unix).`);
-}
-
-function enumId(field: KommoCustomFieldDefinition, value: unknown): number {
-  const options = field.enums ?? [];
-  const match =
-    typeof value === 'number'
-      ? options.find((option) => option.id === value)
-      : options.find((option) => fold(option.value) === fold(String(value)));
-  if (!match) {
-    throw new LeadInputError(
-      `"${field.name}" não aceita "${String(value)}". Opções: ${options.map((option) => option.value).join(', ')}.`,
-    );
-  }
-  return match.id;
-}
-
-function customFieldValues(field: KommoCustomFieldDefinition, value: unknown): unknown {
-  if (value === null) return null; // clears the field
-  switch (field.type) {
-    case 'select':
-    case 'radiobutton':
-      return [{ enum_id: enumId(field, value) }];
-    case 'multiselect': {
-      const list = Array.isArray(value) ? value : [value];
-      return list.map((item) => ({ enum_id: enumId(field, item) }));
-    }
-    case 'checkbox':
-      if (typeof value !== 'boolean') {
-        throw new LeadInputError(`"${field.name}" espera true ou false.`);
-      }
-      return [{ value }];
-    case 'numeric':
-    case 'monetary': {
-      const number = typeof value === 'number' ? value : Number(value);
-      if (!Number.isFinite(number)) throw new LeadInputError(`"${field.name}" espera um número.`);
-      return [{ value: number }];
-    }
-    case 'date':
-    case 'date_time':
-    case 'birthday':
-      return [{ value: toUnixSeconds(value, field.name) }];
-    default: {
-      const list = Array.isArray(value) ? value : [value];
-      return list.map((item) => ({ value: String(item) }));
-    }
-  }
-}
-
-async function resolveCustomFields(api: KommoAPI, input: unknown, out: LeadPayload) {
-  if (input === undefined) return;
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-    throw new LeadInputError('custom_fields deve ser um objeto {"Nome do campo": valor}.');
-  }
-  const entries = Object.entries(input as Record<string, unknown>);
-  if (entries.length === 0) return;
-  const hidden = parseHiddenFields(process.env.KOMMO_HIDDEN_FIELDS);
-  const definitions = (await api.getCustomFields('leads')).filter(
-    (field) =>
-      !hidden.has(String(field.id)) &&
-      !hidden.has(field.name.toLowerCase()) &&
-      !(field.code && hidden.has(field.code.toLowerCase())),
-  );
-  const values: Array<{ field_id: number; values: unknown }> = [];
-  const applied: string[] = [];
-  for (const [key, value] of entries) {
-    const wanted = fold(key);
-    const matches = definitions.filter(
-      (field) =>
-        String(field.id) === key.trim() ||
-        fold(field.name) === wanted ||
-        (field.code !== null && field.code !== undefined && fold(field.code) === wanted),
-    );
-    if (matches.length === 0) {
-      throw new LeadInputError(
-        `Campo personalizado "${key}" não encontrado em leads. Use get_custom_fields.`,
-      );
-    }
-    if (matches.length > 1) {
-      throw new LeadInputError(
-        `Campo "${key}" é ambíguo: ${matches.map((field) => `${field.name} (id ${field.id})`).join('; ')}. Use o ID.`,
-      );
-    }
-    if (values.some((entry) => entry.field_id === matches[0].id)) {
-      throw new LeadInputError(`Campo "${matches[0].name}" informado mais de uma vez.`);
-    }
-    values.push({ field_id: matches[0].id, values: customFieldValues(matches[0], value) });
-    applied.push(matches[0].name);
-  }
-  out.payload.custom_fields_values = values;
-  out.resolved.custom_fields = applied;
+async function applyCustomFields(
+  api: KommoAPI,
+  input: unknown,
+  out: LeadPayload,
+  leadId: number | undefined,
+) {
+  const resolved = await resolveCustomFields(api, 'leads', input, {
+    ...(leadId !== undefined
+      ? {
+          loadCurrent: async () =>
+            ((await api.getLead(leadId)) as { custom_fields_values?: RawFieldValues })
+              .custom_fields_values,
+        }
+      : {}),
+  });
+  if (!resolved) return;
+  out.payload.custom_fields_values = resolved.values;
+  out.resolved.custom_fields = resolved.applied;
 }
 
 function tagList(value: unknown, argName: string): Array<{ name: string }> | undefined {
   if (value === undefined) return undefined;
   const list = Array.isArray(value) ? value : [value];
   if (!list.every((item) => typeof item === 'string' && item.trim())) {
-    throw new LeadInputError(`${argName} deve ser uma lista de nomes de tag.`);
+    throw new LeadInputError(`${argName} must be a list of tag names.`);
   }
   return (list as string[]).map((name) => ({ name: name.trim() }));
 }
@@ -258,7 +182,7 @@ function idList(value: unknown, argName: string): number[] {
   if (value === undefined) return [];
   const list = Array.isArray(value) ? value : [value];
   if (!list.every((item) => Number.isInteger(item))) {
-    throw new LeadInputError(`${argName} deve ser uma lista de IDs numéricos.`);
+    throw new LeadInputError(`${argName} must be a list of numeric IDs.`);
   }
   return list as number[];
 }
@@ -282,7 +206,12 @@ export async function buildLeadPayload(
   }
 
   await resolvePipelineAndStatus(api, args, out);
-  await resolveCustomFields(api, args.custom_fields, out);
+  await applyCustomFields(
+    api,
+    args.custom_fields,
+    out,
+    mode === 'update' && typeof args.id === 'number' ? args.id : undefined,
+  );
 
   const add = tagList(args.tags_to_add, 'tags_to_add');
   const remove = tagList(args.tags_to_remove, 'tags_to_remove');

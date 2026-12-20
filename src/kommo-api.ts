@@ -155,7 +155,10 @@ export interface KommoCustomFieldDefinition {
   code: string | null;
   type: string;
   is_api_only?: boolean;
-  enums?: Array<{ id: number; value: string }>;
+  enums?: Array<{ id: number; value: string }> | null;
+  group_id?: string | null;
+  /** Stages in which the Kommo UI requires this field (not enforced by the API). */
+  required_statuses?: Array<{ pipeline_id: number; status_id: number }>;
 }
 
 export interface KommoAccount {
