@@ -214,15 +214,18 @@ function validateTaxId(raw: string, context: ValidationContext): string {
     }
     return spanish;
   }
-  if (isSpainOrUnknown(context)) {
-    throw new ValidationError(
-      `"${raw}" is not a valid Spanish DNI, NIE or CIF (checksum or format). ` +
-        'If the client is billed abroad, set the billing country first.',
-    );
+  // Spanish DNI/NIE shapes with a wrong control letter are typos, not passports.
+  if (/^\d{8}[A-Z]$/.test(spanish) || /^[XYZKLM]\d{7}[A-Z]$/.test(spanish)) {
+    throw new ValidationError(`"${raw}" has a wrong DNI/NIE control letter.`);
   }
-  // Foreign ID or VAT number: shape only.
+  if (company === true && /^[ABCDEFGHJNPQRSUVW]\d{7}[0-9A-J]$/.test(spanish)) {
+    throw new ValidationError(`"${raw}" has a wrong CIF control character.`);
+  }
+  // Passport, foreign ID or foreign VAT number: shape only.
   if (!/^[A-Z0-9]{5,20}$/.test(id) || !/\d/.test(id)) {
-    throw new ValidationError(`"${raw}" does not look like a tax ID (5-20 letters/digits).`);
+    throw new ValidationError(
+      `"${raw}" does not look like a DNI, NIE, CIF, passport or foreign tax ID (5-20 letters/digits).`,
+    );
   }
   return id;
 }
@@ -327,14 +330,15 @@ function validatePostalCode(raw: string, context: ValidationContext): string {
   return text;
 }
 
+/** Country name in Spanish, the form stored in Kommo ("ES", "Espanya" -> "España"). */
 function validateCountry(raw: string): string {
-  const text = raw.trim();
-  if (!countryCode(text)) {
+  const code = countryCode(raw.trim());
+  if (!code) {
     throw new ValidationError(
       `"${raw}" is not a country name (Spanish, Catalan or English) or ISO code.`,
     );
   }
-  return text;
+  return new Intl.DisplayNames(['es'], { type: 'region' }).of(code) ?? raw.trim();
 }
 
 function validateText(raw: string): string {

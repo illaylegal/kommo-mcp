@@ -19,7 +19,7 @@ import { compactDefinitions, readableCustomFields } from './custom-fields.js';
 import {
   describeField,
   effectiveRules,
-  invalidRuleValues,
+  reviewRuleValues,
   missingRequiredFields,
   type RawFieldValues,
   resolveCustomFields,
@@ -209,57 +209,64 @@ async function contactOrCompanyPayload(
 }
 
 /**
- * Stage gate for leads with a sale (price > 0 after the write): the move is
- * refused while a field Kommo requires in the target stage is empty (Kommo
- * enforces that only in its web UI) or while a rule-checked field (tax ID,
- * billing address, amounts, procedure code) holds an invalid value.
- * Leads with Sale = 0 move freely.
+ * Runs before a lead changes stage. Stored rule-checked text values that are
+ * valid but not in canonical form ("ES" -> "España", "rm1" -> "RM1") are
+ * corrected in the same write (added to `payload`). For a lead with a sale
+ * (price > 0 after the write) the move is refused while a field Kommo
+ * requires in the target stage is empty (Kommo enforces that only in its web
+ * UI) or a rule-checked field holds an invalid value. Sale = 0 moves freely.
  */
 async function stageGate(
   kommoAPI: KommoAPI,
   payload: Record<string, unknown>,
   leadId: number | undefined,
-): Promise<McpToolResult | undefined> {
+): Promise<{ blocked?: McpToolResult; corrected?: Record<string, unknown> }> {
   const statusId = payload.status_id;
-  if (typeof statusId !== 'number') return undefined;
-  if (typeof kommoAPI.getCustomFields !== 'function') return undefined;
+  if (typeof statusId !== 'number') return {};
+  if (typeof kommoAPI.getCustomFields !== 'function') return {};
   const current = leadId !== undefined ? await kommoAPI.getLead(leadId) : undefined;
   const pipelineId =
     typeof payload.pipeline_id === 'number' ? payload.pipeline_id : current?.pipeline_id;
   // Not a stage change: the lead is already there.
   if (current && current.status_id === statusId && current.pipeline_id === pipelineId) {
-    return undefined;
+    return {};
   }
-  const price = typeof payload.price === 'number' ? payload.price : (current?.price ?? 0);
-  if (!(price > 0)) return undefined;
-
   const definitions = visibleDefinitions(await kommoAPI.getCustomFields('leads'));
   const currentValues = (current as { custom_fields_values?: RawFieldValues } | undefined)
     ?.custom_fields_values;
   const written = payload.custom_fields_values as
     Array<{ field_id: number; values: unknown }> | undefined;
-  const missing = missingRequiredFields(
-    definitions,
-    { statusId, ...(typeof pipelineId === 'number' ? { pipelineId } : {}) },
-    currentValues ?? undefined,
-    written,
-  );
-  const invalid = invalidRuleValues(
+  const review = reviewRuleValues(
     definitions,
     'leads',
     currentValues ?? undefined,
     written,
     await effectiveRules(),
   );
-  if (missing.length === 0 && invalid.length === 0) return undefined;
-  return errorResult(
-    [
-      `Not moved: this lead has a sale (${price}), so the target stage needs complete, valid data.`,
-      ...(missing.length > 0 ? [`Empty required fields: ${missing.join(', ')}.`] : []),
-      ...(invalid.length > 0 ? [`Invalid values: ${invalid.join(' ')}`] : []),
-      'Fix them via custom_fields in the same update_lead call, with real values from the user.',
-    ].join(' '),
-  );
+  const price = typeof payload.price === 'number' ? payload.price : (current?.price ?? 0);
+  if (price > 0) {
+    const missing = missingRequiredFields(
+      definitions,
+      { statusId, ...(typeof pipelineId === 'number' ? { pipelineId } : {}) },
+      currentValues ?? undefined,
+      written,
+    );
+    if (missing.length > 0 || review.errors.length > 0) {
+      return {
+        blocked: errorResult(
+          [
+            `Not moved: this lead has a sale (${price}), so the target stage needs complete, valid data.`,
+            ...(missing.length > 0 ? [`Empty required fields: ${missing.join(', ')}.`] : []),
+            ...(review.errors.length > 0 ? [`Invalid values: ${review.errors.join(' ')}`] : []),
+            'Fix them via custom_fields in the same update_lead call, with real values from the user.',
+          ].join(' '),
+        ),
+      };
+    }
+  }
+  if (review.corrections.length === 0) return {};
+  payload.custom_fields_values = [...(written ?? []), ...review.corrections];
+  return { corrected: review.corrected };
 }
 
 export async function executeTool(
@@ -331,8 +338,8 @@ export async function executeTool(
       if (typeof name !== 'string') return errorResult('Requer name (texto).');
       return withLeadInput(async () => {
         const input = await buildLeadPayload(kommoAPI, args ?? {}, 'create');
-        const blocked = await stageGate(kommoAPI, input.payload, undefined);
-        if (blocked) return blocked;
+        const gate = await stageGate(kommoAPI, input.payload, undefined);
+        if (gate.blocked) return gate.blocked;
         const lead = await kommoAPI.createLead(input.payload as Partial<KommoLead>);
         return textResult({ lead, resolved: input.resolved });
       });
@@ -346,8 +353,8 @@ export async function executeTool(
         if (Object.keys(input.payload).length === 0 && input.links.length === 0) {
           return errorResult('Nothing to update: give at least one field besides id.');
         }
-        const blocked = await stageGate(kommoAPI, input.payload, id);
-        if (blocked) return blocked;
+        const gate = await stageGate(kommoAPI, input.payload, id);
+        if (gate.blocked) return gate.blocked;
         const lead =
           Object.keys(input.payload).length > 0
             ? await kommoAPI.updateLead(id, input.payload as Partial<KommoLead>)
@@ -360,6 +367,7 @@ export async function executeTool(
           ...(lead !== undefined ? { lead } : {}),
           ...(linked !== undefined ? { linked } : {}),
           resolved: input.resolved,
+          ...(gate.corrected ? { corrected: gate.corrected } : {}),
         });
       });
     }
@@ -371,12 +379,17 @@ export async function executeTool(
       if (typeof leadId !== 'number' || typeof statusId !== 'number') {
         return errorResult('Requires lead_id and status_id (numbers).');
       }
-      const blocked = await stageGate(
-        kommoAPI,
-        { status_id: statusId, ...(pipelineId ? { pipeline_id: pipelineId } : {}) },
-        leadId,
-      );
-      if (blocked) return blocked;
+      const payload: Record<string, unknown> = {
+        status_id: statusId,
+        ...(pipelineId ? { pipeline_id: pipelineId } : {}),
+      };
+      const gate = await stageGate(kommoAPI, payload, leadId);
+      if (gate.blocked) return gate.blocked;
+      if (gate.corrected) {
+        // Move and correct stored values in one write.
+        const lead = await kommoAPI.updateLead(leadId, payload as Partial<KommoLead>);
+        return textResult({ lead, corrected: gate.corrected });
+      }
       if (pipelineId) {
         return textResult(await kommoAPI.moveLeadToPipeline(leadId, pipelineId, statusId));
       }

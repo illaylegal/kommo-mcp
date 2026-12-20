@@ -39,6 +39,10 @@ For a lead whose Sale (`price`) is above 0 after the write, `update_lead` with a
 rule-checked field holds an invalid value. The error lists both. Filling or fixing them in the
 same `update_lead` call passes. Leads with Sale = 0 move freely. There is no override.
 
+On every stage move, stored rule-checked text values that are valid but not in their
+canonical form (country "ES" -> "España", procedure code "rm1" -> "RM1", tax ID with spaces)
+are corrected in the same write, and the result lists them under `corrected`.
+
 ## Deployment rules
 
 Conventions Kommo cannot express go in a JSON file named by `KOMMO_FIELD_RULES_FILE`
@@ -56,13 +60,15 @@ Conventions Kommo cannot express go in a JSON file named by `KOMMO_FIELD_RULES_F
   `process_types:read` scope; cached one hour). When l'Eina cannot be read, the static
   `allowed` list of the same rule is used; without one, the field is not written.
 - `validate`: real-value check, one of
-  - `tax_id`: Spanish DNI, NIE or CIF with checksum (stored without spaces or dots); when
-    `context.country` is not Spain, any 5-20 letter/digit ID. With `context.legal_form`, a
-    company needs a CIF and a natural person a DNI/NIE.
+  - `tax_id`: a Spanish DNI, NIE or CIF with a valid checksum, or a passport or foreign ID
+    (5-20 letters/digits). A DNI/NIE-shaped value with a wrong control letter is refused as a
+    typo. Stored in upper case without spaces or dots. With `context.legal_form`, a valid
+    Spanish ID must match it (company: CIF; natural person: DNI/NIE).
   - `postal_code`: 5 digits with a valid province prefix in Spain, matching
     `context.province` when given.
   - `province`: a Spanish province (Spanish, Catalan or Basque/Galician names) in Spain.
-  - `country`: a country name in Spanish, Catalan or English, or an ISO code.
+  - `country`: a country name in Spanish, Catalan or English, or an ISO code; stored as the
+    Spanish name ("ES", "Espanya" -> "España").
   - `text`: refuses placeholders ("x", "-", "test", "n/a", "0000", ...).
   - `url`: an `https://` link.
 - `context`: related fields of the same entity (ID, name or code) for `validate`. Changing a

@@ -329,7 +329,7 @@ test('invoicing fields: real values only', async () => {
     assert.match(result.content[0].text, pattern);
     assert.equal(api.calls.lead.length, 0);
   };
-  await bad({ 'Nùmero fiscal': '12345678A' }, /not a valid Spanish DNI/);
+  await bad({ 'Nùmero fiscal': '12345678A' }, /wrong DNI\/NIE control letter/);
   await bad({ 'Nùmero fiscal': 'x' }, /placeholder/);
   await bad(
     { 'Nùmero fiscal': '12345678Z', 'Personalitat legal': 'Persona Jurídica' },
@@ -372,6 +372,51 @@ test('invoicing fields: real values only', async () => {
     },
   });
   assert.equal(abroad.isError, undefined, abroad.content[0].text);
+});
+
+test('passports are accepted; countries are stored in Spanish', async () => {
+  const lead = { id: 1, price: 0, pipeline_id: 10, status_id: 12, custom_fields_values: [] };
+  const api = fakeApi(lead);
+  const result = await executeTool(api, 'update_lead', {
+    id: 1,
+    custom_fields: { 'Nùmero fiscal': 'paa 123456', 'Païs de facturació': 'ES' },
+  });
+  assert.equal(result.isError, undefined, result.content[0].text);
+  assert.deepEqual(api.calls.lead[0][1].custom_fields_values, [
+    { field_id: 8, values: [{ value: 'PAA123456' }] },
+    { field_id: 9, values: [{ value: 'España' }] },
+  ]);
+});
+
+test('a move corrects stored values to their canonical form in the same write', async () => {
+  const api = fakeApi({
+    id: 1,
+    price: 900,
+    pipeline_id: 10,
+    status_id: 12,
+    custom_fields_values: [
+      { field_id: 2, values: [{ value: 'rm1' }] },
+      { field_id: 3, values: [{ value: 'ESTRANGERIA', enum_id: 31 }] },
+      { field_id: 9, values: [{ value: 'Espanya' }] },
+    ],
+  });
+  const moved = await executeTool(api, 'move_lead', { lead_id: 1, status_id: 11 });
+  assert.equal(moved.isError, undefined, moved.content[0].text);
+  assert.equal(api.calls.move.length, 0);
+  assert.deepEqual(api.calls.lead[0], [
+    1,
+    {
+      status_id: 11,
+      custom_fields_values: [
+        { field_id: 2, values: [{ value: 'RM1' }] },
+        { field_id: 9, values: [{ value: 'España' }] },
+      ],
+    },
+  ]);
+  assert.deepEqual(JSON.parse(moved.content[0].text).corrected['Païs de facturació'], {
+    from: 'Espanya',
+    to: 'España',
+  });
 });
 
 test('changing a related field re-checks stored values', async () => {

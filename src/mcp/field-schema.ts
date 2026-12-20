@@ -669,16 +669,18 @@ function checkFieldValue(
   if (text === undefined) return undefined; // empty: presence is the stage check's job
   const related = (key: string | undefined) =>
     key === undefined ? undefined : view.get(findField(definitions, key, entityType).id);
-  let canonical: string = text;
+  let canonical: string = text.trim().replace(/\s+/g, ' ');
+  if (rule.normalize === 'upper') canonical = canonical.toUpperCase();
+  if (rule.normalize === 'lower') canonical = canonical.toLowerCase();
   try {
     if (rule.unavailable) {
       throw new ValidationError(`cannot be verified right now (${rule.unavailable}).`);
     }
     if (rule.allowed && rule.strict !== false) {
       const wanted = fold(text);
-      if (!allowedEntries(rule).some(([value]) => fold(value) === wanted)) {
-        throw new ValidationError(`"${text}" is not an allowed value.`);
-      }
+      const match = allowedEntries(rule).find(([value]) => fold(value) === wanted);
+      if (!match) throw new ValidationError(`"${text}" is not an allowed value.`);
+      canonical = match[0];
     }
     if (rule.format === 'number' && parseNumber(text) === undefined) {
       throw new ValidationError(`"${text}" is not a number.`);
@@ -689,7 +691,7 @@ function checkFieldValue(
         legalForm: related(rule.context?.legal_form),
         province: related(rule.context?.province),
       };
-      canonical = runValidator(rule.validate, text, context);
+      canonical = runValidator(rule.validate, canonical, context);
     }
     if (rule.min !== undefined || rule.min_exclusive !== undefined || rule.max_field) {
       const number = parseNumber(text);
@@ -715,24 +717,49 @@ function checkFieldValue(
   return canonical;
 }
 
+const TEXT_TYPES = new Set(['text', 'textarea', 'url', 'streetaddress']);
+
 /**
- * Every rule-checked field of an entity whose value (after the write) is not
- * valid, e.g. before a paid lead moves stage.
+ * Review of every rule-checked field of an entity as it will be after the
+ * write (e.g. before a lead moves stage): the invalid ones, and stored text
+ * values whose canonical form differs ("ES" -> "España", "rm1" -> "RM1"),
+ * ready to be written back as corrections.
  */
-export function invalidRuleValues(
+export function reviewRuleValues(
   definitions: KommoCustomFieldDefinition[],
   entityType: KommoEntityType,
   current: RawFieldValues | undefined,
   written: Array<{ field_id: number; values: unknown }> | undefined,
   rules: FieldRules = currentFieldRules(),
-): string[] {
+): {
+  errors: string[];
+  corrections: Array<{ field_id: number; values: Array<{ value: string }> }>;
+  corrected: Record<string, { from: string; to: string }>;
+} {
   const view = valueView(definitions, current, written);
+  const writtenIds = new Set((written ?? []).map((entry) => entry.field_id));
   const errors: string[] = [];
+  const corrections: Array<{ field_id: number; values: Array<{ value: string }> }> = [];
+  const corrected: Record<string, { from: string; to: string }> = {};
   for (const { field, rule } of fieldsToCheck(definitions, rules, entityType, undefined)) {
     const result = checkFieldValue(definitions, entityType, field, rule, view);
-    if (typeof result === 'object') errors.push(result.error);
+    if (typeof result === 'object') {
+      errors.push(result.error);
+      continue;
+    }
+    const stored = view.get(field.id);
+    if (
+      typeof result === 'string' &&
+      stored !== undefined &&
+      result !== stored &&
+      !writtenIds.has(field.id) &&
+      TEXT_TYPES.has(field.type)
+    ) {
+      corrections.push({ field_id: field.id, values: [{ value: result }] });
+      corrected[field.name] = { from: stored, to: result };
+    }
   }
-  return errors;
+  return { errors, corrections, corrected };
 }
 
 function describeWritten(field: KommoCustomFieldDefinition, written: unknown): unknown {
