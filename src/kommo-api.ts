@@ -694,6 +694,14 @@ export class KommoAPI {
     return response.data;
   }
 
+  /** The lead with its linked contact ids (`_embedded.contacts`). */
+  async getLeadWithContacts(
+    id: number,
+  ): Promise<KommoLead & { _embedded?: { contacts?: Array<{ id: number }> } }> {
+    const response = await this.client.get(`/api/v4/leads/${id}`, { params: { with: 'contacts' } });
+    return response.data;
+  }
+
   async createLead(lead: Partial<KommoLead>): Promise<KommoLead> {
     const response = await this.client.post('/api/v4/leads', [lead]);
     return response.data._embedded.leads[0];

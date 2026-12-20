@@ -14,6 +14,11 @@ import {
   createConvosaverFromEnv,
   type ConvosaverClient,
 } from './conversations.js';
+import {
+  createIllayLegacyFromEnv,
+  illayLegacyTools,
+  type IllayLegacyClient,
+} from './illay-legacy.js';
 import { MCP_TOOLS } from './mcp/tool-definitions.js';
 import { MCP_RESOURCES } from './mcp/resources.js';
 import { MCP_PROMPTS } from './mcp/prompts.js';
@@ -52,6 +57,8 @@ interface AppOptions {
   audit?: (event: Record<string, unknown>) => void;
   /** Chat archive client; defaults to one built from CONVOSAVER_URL when set. null disables. */
   convosaver?: ConvosaverClient | null;
+  /** Illay legacy services; defaults to one built from ILLAY_FOLDER_URL / ILLAY_CONFIRM_URL. null disables. */
+  illayLegacy?: IllayLegacyClient | null;
 }
 
 const DEFAULT_KOMMO_HOST_SUFFIXES = ['.kommo.com'];
@@ -118,6 +125,11 @@ export function validateRuntimeConfig(env: NodeJS.ProcessEnv = process.env): str
     } catch (error) {
       issues.push(error instanceof Error ? error.message : 'CONVOSAVER_URL is invalid');
     }
+  }
+  try {
+    createIllayLegacyFromEnv(env);
+  } catch (error) {
+    issues.push(error instanceof Error ? error.message : 'Illay legacy service config is invalid');
   }
   if (env.KOMMO_TIMEOUT_MS) {
     const timeoutMs = Number(env.KOMMO_TIMEOUT_MS);
@@ -273,6 +285,16 @@ export function createApp(options: AppOptions = {}) {
       convosaver = undefined;
     }
   }
+  // An invalid legacy config is reported by /ready; the other tools keep working.
+  let illayLegacy: IllayLegacyClient | undefined;
+  if (options.illayLegacy !== undefined) illayLegacy = options.illayLegacy ?? undefined;
+  else {
+    try {
+      illayLegacy = createIllayLegacyFromEnv();
+    } catch {
+      illayLegacy = undefined;
+    }
+  }
   // One Kommo client per staff token ("Agente de <Name>" integration).
   const staffClients = new Map<string, KommoAPI>();
   function kommoFor(principal: StaffPrincipal | undefined): KommoAPI {
@@ -352,6 +374,7 @@ export function createApp(options: AppOptions = {}) {
         audit: logger.audit,
         domainNotes: domainNotes?.get(),
         convosaver,
+        illayLegacy,
       });
     },
     {
@@ -395,7 +418,10 @@ export function createApp(options: AppOptions = {}) {
       version: SERVER_VERSION,
       protocol_version: MODERN_MCP_PROTOCOL_VERSION,
       legacy_protocol_compatibility: true,
-      tools_count: MCP_TOOLS.length + (convosaver ? CONVERSATION_TOOLS.length : 0),
+      tools_count:
+        MCP_TOOLS.length +
+        (convosaver ? CONVERSATION_TOOLS.length : 0) +
+        illayLegacyTools(illayLegacy).length,
       resources_count: MCP_RESOURCES.length,
       prompts_count: MCP_PROMPTS.length,
       read_only: isReadOnlyMode(),

@@ -14,6 +14,12 @@ import {
   executeConversationTool,
   type ConvosaverClient,
 } from '../conversations.js';
+import {
+  ILLAY_LEGACY_TOOL_NAMES,
+  executeIllayLegacyTool,
+  illayLegacyTools,
+  type IllayLegacyClient,
+} from '../illay-legacy.js';
 
 export interface KommoMcpServerOptions {
   /** Authenticated staff member (HTTP + OAuth). Undefined for stdio / static-token mode. */
@@ -24,6 +30,8 @@ export interface KommoMcpServerOptions {
   domainNotes?: string;
   /** Chat archive (convosaver); its search tools are registered only when set. */
   convosaver?: ConvosaverClient;
+  /** Illay legacy services (Drive folder, confirmation links); tools registered only when set. */
+  illayLegacy?: IllayLegacyClient;
 }
 
 /** Numeric identifiers only, so the audit trail never copies CRM content. */
@@ -51,6 +59,8 @@ const WRITE_TOOLS = new Set([
   'unpin_note',
   'run_salesbot',
   'stop_salesbot',
+  'create_lead_drive_folder',
+  'create_data_confirmation_links',
 ]);
 
 export function writeConfirmationRequired(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -90,7 +100,7 @@ export function createKommoMcpServer(
   kommoAPI: KommoAPI,
   options: KommoMcpServerOptions = {},
 ): McpServer {
-  const { principal, audit, domainNotes, convosaver } = options;
+  const { principal, audit, domainNotes, convosaver, illayLegacy } = options;
   const instructions = buildInstructions(domainNotes ?? '');
   const server = new McpServer(
     {
@@ -117,7 +127,11 @@ export function createKommoMcpServer(
     );
   }
 
-  const tools = [...MCP_TOOLS, ...(convosaver ? CONVERSATION_TOOLS : [])];
+  const tools = [
+    ...MCP_TOOLS,
+    ...(convosaver ? CONVERSATION_TOOLS : []),
+    ...illayLegacyTools(illayLegacy),
+  ];
   for (const tool of tools) {
     const isWrite = WRITE_TOOLS.has(tool.name);
     const schema = isWrite
@@ -141,7 +155,11 @@ export function createKommoMcpServer(
         annotations: {
           readOnlyHint: !isWrite,
           destructiveHint: isWrite,
-          idempotentHint: !isWrite || tool.name === 'pin_note' || tool.name === 'unpin_note',
+          idempotentHint:
+            !isWrite ||
+            tool.name === 'pin_note' ||
+            tool.name === 'unpin_note' ||
+            ILLAY_LEGACY_TOOL_NAMES.has(tool.name),
           openWorldHint: true,
         },
       },
@@ -201,7 +219,9 @@ export function createKommoMcpServer(
           const result =
             convosaver && CONVERSATION_TOOL_NAMES.has(tool.name)
               ? await executeConversationTool(convosaver, kommoAPI, tool.name, toolArgs)
-              : await executeTool(kommoAPI, tool.name, toolArgs);
+              : illayLegacy && ILLAY_LEGACY_TOOL_NAMES.has(tool.name)
+                ? await executeIllayLegacyTool(illayLegacy, kommoAPI, tool.name, toolArgs)
+                : await executeTool(kommoAPI, tool.name, toolArgs);
           audit?.({
             event: 'tool_call',
             ...auditBase,
