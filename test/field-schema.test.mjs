@@ -397,3 +397,68 @@ test('field rules file is validated', () => {
     leads: { X: { read_only: true } },
   });
 });
+
+test('CODI_PROCEDIMENT from the Eina catalogue, static list as fallback', async () => {
+  const { setEinaFetcherForTesting } = await import('../dist/eina.js');
+  const saved = process.env.EINA_API_KEY;
+  process.env.EINA_API_KEY = 'ak_test.secret';
+  const seen = [];
+  setEinaFetcherForTesting(async (url, key, cursor) => {
+    seen.push([url, key, cursor]);
+    return cursor
+      ? { items: [{ sku: 'NEW9', names: { es: 'Nuevo' }, active: true }], next_cursor: null }
+      : {
+          items: [
+            { sku: 'RM1', names: { es: 'Regularización' }, active: true },
+            { sku: 'OLD1', names: { es: 'Retirado' }, active: false },
+          ],
+          next_cursor: 'c2',
+        };
+  });
+  const live = {
+    leads: { CODI_PROCEDIMENT: { normalize: 'upper', allowed_from: 'eina_process_types' } },
+  };
+  try {
+    setFieldRulesForTesting(live);
+    const api = fakeApi();
+    const ok = await executeTool(api, 'update_lead', {
+      id: 1,
+      custom_fields: { CODI_PROCEDIMENT: 'new9' },
+    });
+    assert.equal(ok.isError, undefined, ok.content[0].text);
+    assert.deepEqual(seen[0], ['https://eina.illay.me', 'ak_test.secret', undefined]);
+    assert.equal(seen[1][2], 'c2');
+    const retired = await executeTool(api, 'update_lead', {
+      id: 1,
+      custom_fields: { CODI_PROCEDIMENT: 'OLD1' },
+    });
+    assert.equal(retired.isError, true);
+
+    // l'Eina down: the static list is the fallback; without one, nothing is written.
+    setEinaFetcherForTesting(async () => {
+      throw new Error('boom');
+    });
+    setFieldRulesForTesting({
+      leads: { CODI_PROCEDIMENT: { ...live.leads.CODI_PROCEDIMENT, allowed: ['RM1'] } },
+    });
+    const fallback = await executeTool(api, 'update_lead', {
+      id: 1,
+      custom_fields: { CODI_PROCEDIMENT: 'rm1' },
+    });
+    assert.equal(fallback.isError, undefined, fallback.content[0].text);
+    setEinaFetcherForTesting(async () => {
+      throw new Error('boom');
+    });
+    setFieldRulesForTesting(live);
+    const refused = await executeTool(api, 'update_lead', {
+      id: 1,
+      custom_fields: { CODI_PROCEDIMENT: 'RM1' },
+    });
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0].text, /cannot be verified/);
+  } finally {
+    setEinaFetcherForTesting(undefined);
+    if (saved === undefined) delete process.env.EINA_API_KEY;
+    else process.env.EINA_API_KEY = saved;
+  }
+});

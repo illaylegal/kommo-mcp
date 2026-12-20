@@ -17,8 +17,8 @@ import type { McpToolResult } from './types.js';
 import { buildLeadPayload, LeadInputError, resolveUser } from './lead-input.js';
 import { compactDefinitions, readableCustomFields } from './custom-fields.js';
 import {
-  currentFieldRules,
   describeField,
+  effectiveRules,
   invalidRuleValues,
   missingRequiredFields,
   type RawFieldValues,
@@ -244,7 +244,13 @@ async function stageGate(
     currentValues ?? undefined,
     written,
   );
-  const invalid = invalidRuleValues(definitions, 'leads', currentValues ?? undefined, written);
+  const invalid = invalidRuleValues(
+    definitions,
+    'leads',
+    currentValues ?? undefined,
+    written,
+    await effectiveRules(),
+  );
   if (missing.length === 0 && invalid.length === 0) return undefined;
   return errorResult(
     [
@@ -273,7 +279,7 @@ export async function executeTool(
         );
       }
       const hiddenFields = parseHiddenFields(process.env.KOMMO_HIDDEN_FIELDS);
-      const rules = currentFieldRules();
+      const rules = await effectiveRules();
       const entries = await Promise.all(
         types.map(
           async (type) =>

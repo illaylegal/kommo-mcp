@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import type { KommoAPI, KommoCustomFieldDefinition, KommoEntityType } from '../kommo-api.js';
 import { parseHiddenFields } from './normalize.js';
+import { einaProcessTypes } from '../eina.js';
 import {
   runValidator,
   VALIDATOR_KINDS,
@@ -50,6 +51,10 @@ export interface FieldRule {
   min_exclusive?: number;
   /** Value must not exceed this other numeric field of the same entity. */
   max_field?: string;
+  /** Live source of `allowed` (static `allowed` is the fallback). */
+  allowed_from?: 'eina_process_types';
+  /** Set at run time when the live source failed and there is no fallback. */
+  unavailable?: string;
 }
 
 export type FieldRules = Partial<Record<KommoEntityType, Record<string, FieldRule>>>;
@@ -127,6 +132,9 @@ export function parseFieldRules(text: string): FieldRules {
           throw new Error(`field rules: ${entity}.${name}.${key} must be a number`);
         }
       }
+      if (rule.allowed_from !== undefined && rule.allowed_from !== 'eina_process_types') {
+        throw new Error(`field rules: ${entity}.${name}.allowed_from must be "eina_process_types"`);
+      }
       if (max_field !== undefined && typeof max_field !== 'string') {
         throw new Error(`field rules: ${entity}.${name}.max_field must be a field name`);
       }
@@ -155,6 +163,7 @@ export function parseFieldRules(text: string): FieldRules {
         ...(typeof min === 'number' ? { min } : {}),
         ...(typeof min_exclusive === 'number' ? { min_exclusive } : {}),
         ...(typeof max_field === 'string' ? { max_field } : {}),
+        ...(rule.allowed_from ? { allowed_from: 'eina_process_types' as const } : {}),
       };
     }
     rules[entity] = out;
@@ -213,6 +222,39 @@ export function currentFieldRules(): FieldRules {
     rulesFile = new FieldRulesFile(path);
   }
   return rulesFile.get();
+}
+
+/**
+ * Rules with live sources resolved: `allowed_from` replaces `allowed` with
+ * l'Eina's catalogue; when l'Eina cannot be read, the static `allowed` stays,
+ * and without one the field is marked unavailable (writes refused).
+ */
+export async function effectiveRules(rules: FieldRules = currentFieldRules()): Promise<FieldRules> {
+  const live = Object.values(rules).some((fields) =>
+    Object.values(fields ?? {}).some((rule) => rule.allowed_from),
+  );
+  if (!live) return rules;
+  let skus: Record<string, string> | undefined;
+  let failure: string | undefined;
+  try {
+    skus = await einaProcessTypes();
+  } catch (error) {
+    failure = (error as Error).message;
+  }
+  const out: FieldRules = {};
+  for (const [entity, fields] of Object.entries(rules) as Array<
+    [KommoEntityType, Record<string, FieldRule>]
+  >) {
+    out[entity] = Object.fromEntries(
+      Object.entries(fields).map(([key, rule]) => {
+        if (!rule.allowed_from) return [key, rule];
+        if (skus) return [key, { ...rule, allowed: skus }];
+        if (rule.allowed) return [key, rule];
+        return [key, { ...rule, unavailable: failure ?? 'live source unavailable' }];
+      }),
+    );
+  }
+  return out;
 }
 
 export function ruleFor(
@@ -357,6 +399,11 @@ function applyTextRule(
   rule: FieldRule | undefined,
   raw: string,
 ) {
+  if (rule?.unavailable) {
+    throw new FieldInputError(
+      `"${field.name}" cannot be verified right now (${rule.unavailable}); not written.`,
+    );
+  }
   let text = raw.trim();
   if (rule?.normalize === 'upper') text = text.toUpperCase();
   if (rule?.normalize === 'lower') text = text.toLowerCase();
@@ -479,7 +526,7 @@ export async function resolveCustomFields(
   const entries = Object.entries(input);
   if (entries.length === 0) return undefined;
   const definitions = visibleDefinitions(await api.getCustomFields(entityType));
-  const rules = currentFieldRules();
+  const rules = await effectiveRules();
   const values: ResolvedCustomFields['values'] = [];
   const applied: Record<string, unknown> = {};
   for (const [key, value] of entries) {
@@ -539,6 +586,7 @@ function hasChecks(rule: FieldRule | undefined): rule is FieldRule {
     rule &&
     (rule.validate ||
       (rule.allowed && rule.strict !== false) ||
+      rule.unavailable ||
       rule.format === 'number' ||
       rule.min !== undefined ||
       rule.min_exclusive !== undefined ||
@@ -623,6 +671,9 @@ function checkFieldValue(
     key === undefined ? undefined : view.get(findField(definitions, key, entityType).id);
   let canonical: string = text;
   try {
+    if (rule.unavailable) {
+      throw new ValidationError(`cannot be verified right now (${rule.unavailable}).`);
+    }
     if (rule.allowed && rule.strict !== false) {
       const wanted = fold(text);
       if (!allowedEntries(rule).some(([value]) => fold(value) === wanted)) {
@@ -744,7 +795,7 @@ export async function describeField(
 ): Promise<Record<string, unknown>> {
   const definitions = visibleDefinitions(await api.getCustomFields(entityType));
   const field = findField(definitions, key, entityType);
-  const rule = ruleFor(currentFieldRules(), entityType, field);
+  const rule = ruleFor(await effectiveRules(), entityType, field);
   let requiredIn: unknown[] | undefined;
   if (field.required_statuses && field.required_statuses.length > 0) {
     const pipelines = await api.getPipelines().catch(() => undefined);
@@ -781,6 +832,8 @@ export async function describeField(
         }
       : {}),
     ...(rule?.note ? { note: rule.note } : {}),
+    ...(rule?.allowed_from ? { allowed_from: rule.allowed_from } : {}),
+    ...(rule?.unavailable ? { unavailable: rule.unavailable } : {}),
     ...(requiredIn ? { required_in_stages: requiredIn } : {}),
   };
 }

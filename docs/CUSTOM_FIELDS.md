@@ -51,6 +51,10 @@ Conventions Kommo cannot express go in a JSON file named by `KOMMO_FIELD_RULES_F
 - `format: "number"`: a text field that must hold a number.
 - `read_only: true`: never written through the MCP (fields owned by integrations).
 - `note`: guidance shown to the model.
+- `allowed_from: "eina_process_types"`: the allowed values are the SKUs of the active process
+  types in l'Eina (`GET {EINA_URL}/api/external/v1/process-types`, key `EINA_API_KEY` with the
+  `process_types:read` scope; cached one hour). When l'Eina cannot be read, the static
+  `allowed` list of the same rule is used; without one, the field is not written.
 - `validate`: real-value check, one of
   - `tax_id`: Spanish DNI, NIE or CIF with checksum (stored without spaces or dots); when
     `context.country` is not Spain, any 5-20 letter/digit ID. With `context.legal_form`, a
