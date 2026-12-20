@@ -6,6 +6,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { KommoAPI } from './kommo-api.js';
 import { DomainNotes } from './domain-notes.js';
 import { createConvosaverFromEnv } from './conversations.js';
+import { createIllayLegacyFromEnv } from './illay-legacy.js';
 import { createKommoMcpServer, writeConfirmationRequired } from './mcp/server.js';
 import { describeError, validateRuntimeConfig } from './http-streamable.js';
 
@@ -40,9 +41,11 @@ export function startStdioServer() {
     : undefined;
 
   const convosaver = createConvosaverFromEnv();
+  const illayLegacy = createIllayLegacyFromEnv();
 
   return serveStdio(
-    () => createKommoMcpServer(kommoAPI, { domainNotes: domainNotes?.get(), convosaver }),
+    () =>
+      createKommoMcpServer(kommoAPI, { domainNotes: domainNotes?.get(), convosaver, illayLegacy }),
     {
       legacy: 'serve',
       onerror: (error) =>
