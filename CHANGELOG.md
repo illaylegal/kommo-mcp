@@ -16,6 +16,9 @@ e este projeto segue [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ### Adicionado
 
+- Country fields (Païs de facturació on leads; Adreça País, Nacionalitat, Pais Neixement on
+  contacts) are stored as ISO 3166-1 alpha-2 codes; a value with no inferable code is refused.
+  Stored names are converted on the lead's next stage move.
 - Schema-aware custom field writes for leads, contacts and companies
   (docs/CUSTOM_FIELDS.md): typed coercion (Spanish number format, dates in the account
   timezone, phones/e-mails), read-only tracking fields, deployment rules

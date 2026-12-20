@@ -40,7 +40,7 @@ rule-checked field holds an invalid value. The error lists both. Filling or fixi
 same `update_lead` call passes. Leads with Sale = 0 move freely. There is no override.
 
 On every stage move, stored rule-checked text values that are valid but not in their
-canonical form (country "ES" -> "España", procedure code "rm1" -> "RM1", tax ID with spaces)
+canonical form (country "España" -> "ES", procedure code "rm1" -> "RM1", tax ID with spaces)
 are corrected in the same write, and the result lists them under `corrected`.
 
 ## Deployment rules
@@ -68,7 +68,8 @@ Conventions Kommo cannot express go in a JSON file named by `KOMMO_FIELD_RULES_F
     `context.province` when given.
   - `province`: a Spanish province (Spanish, Catalan or Basque/Galician names) in Spain.
   - `country`: a country name in Spanish, Catalan or English, or an ISO code; stored as the
-    Spanish name ("ES", "Espanya" -> "España").
+    ISO 3166-1 alpha-2 code ("España", "Espanya", "Spain", "ESP" -> "ES"). Refused when no
+    single country can be inferred (e.g. a nationality adjective such as "española").
   - `text`: refuses placeholders ("x", "-", "test", "n/a", "0000", ...).
   - `url`: an `https://` link.
 - `context`: related fields of the same entity (ID, name or code) for `validate`. Changing a

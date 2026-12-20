@@ -96,7 +96,24 @@ export function isPlaceholder(value: string): boolean {
 
 // --- Country ----------------------------------------------------------------
 
-const NOT_COUNTRIES = new Set(['EU', 'EZ', 'UN', 'QO', 'XA', 'XB', 'ZZ']);
+// Region codes Intl knows that are not ISO 3166-1 alpha-2 countries
+// (EU, UN, pseudo-locales and exceptional reservations such as IC Canarias, EA Ceuta/Melilla, UK).
+const NOT_COUNTRIES = new Set([
+  'EU',
+  'EZ',
+  'UN',
+  'QO',
+  'XA',
+  'XB',
+  'ZZ',
+  'AC',
+  'CP',
+  'DG',
+  'EA',
+  'IC',
+  'TA',
+  'UK',
+]);
 let countryIndex: Map<string, string> | undefined;
 
 /** Folded country name (es, ca, en) or ISO alpha-2 code -> ISO alpha-2 code. */
@@ -129,6 +146,28 @@ function countries(): Map<string, string> {
     rusia: 'RU',
     espanya: 'ES',
     esp: 'ES',
+    'islas canarias': 'ES',
+    canarias: 'ES',
+    'illes canaries': 'ES',
+    ceuta: 'ES',
+    melilla: 'ES',
+    gbr: 'GB',
+    fra: 'FR',
+    deu: 'DE',
+    ita: 'IT',
+    prt: 'PT',
+    mar: 'MA',
+    arg: 'AR',
+    bra: 'BR',
+    col: 'CO',
+    mex: 'MX',
+    ven: 'VE',
+    rus: 'RU',
+    ukr: 'UA',
+    chn: 'CN',
+    'costa de marfil': 'CI',
+    'republica checa': 'CZ',
+    chequia: 'CZ',
   };
   for (const [alias, code] of Object.entries(aliases)) index.set(fold(alias), code);
   countryIndex = index;
@@ -330,15 +369,19 @@ function validatePostalCode(raw: string, context: ValidationContext): string {
   return text;
 }
 
-/** Country name in Spanish, the form stored in Kommo ("ES", "Espanya" -> "España"). */
+/**
+ * ISO 3166-1 alpha-2 code, the form stored in Kommo ("España", "Espanya",
+ * "Spain", "ESP" -> "ES"). Refused when no single country can be inferred.
+ */
 function validateCountry(raw: string): string {
   const code = countryCode(raw.trim());
   if (!code) {
     throw new ValidationError(
-      `"${raw}" is not a country name (Spanish, Catalan or English) or ISO code.`,
+      `cannot infer an ISO alpha-2 country code from "${raw}". Give the country name ` +
+        '(Spanish, Catalan or English, e.g. "Marruecos") or its code (e.g. "MA").',
     );
   }
-  return new Intl.DisplayNames(['es'], { type: 'region' }).of(code) ?? raw.trim();
+  return code;
 }
 
 function validateText(raw: string): string {

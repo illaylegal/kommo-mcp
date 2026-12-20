@@ -58,6 +58,7 @@ const CONTACT_FIELDS = [
   },
   { id: 51, name: 'Email', code: 'EMAIL', type: 'multitext' },
   { id: 52, name: 'Idioma', code: null, type: 'select', enums: [{ id: 521, value: 'Català' }] },
+  { id: 53, name: 'Nacionalitat', code: null, type: 'text' },
 ];
 
 const COMPANY_FIELDS = [{ id: 60, name: 'NIF empresa', code: null, type: 'text' }];
@@ -80,6 +81,7 @@ const RULES = {
     12: { validate: 'postal_code', context: { country: '9', province: '11' } },
     Titular: { validate: 'text' },
   },
+  contacts: { Nacionalitat: { validate: 'country' } },
 };
 
 function fakeApi(lead = { id: 1, pipeline_id: 10, status_id: 12, custom_fields_values: [] }) {
@@ -338,7 +340,8 @@ test('invoicing fields: real values only', async () => {
   await bad({ 'CP Facturacio': '08001', 'Provincia Facturacio': 'Girona' }, /belongs to Barcelona/);
   await bad({ 'CP Facturacio': '99001' }, /not a valid Spanish postal code/);
   await bad({ 'Provincia Facturacio': 'Paris' }, /not a Spanish province/);
-  await bad({ 'Païs de facturació': 'Atlantis' }, /not a country/);
+  await bad({ 'Païs de facturació': 'Atlantis' }, /cannot infer an ISO alpha-2/);
+  await bad({ 'Païs de facturació': 'española' }, /cannot infer an ISO alpha-2/);
   await bad({ Titular: 'test' }, /placeholder/);
   await bad({ Cobrat: 2000, 'Presupost total': '1500' }, /exceeds Presupost total/);
   await bad({ Cobrat: -1 }, /below the minimum/);
@@ -374,17 +377,17 @@ test('invoicing fields: real values only', async () => {
   assert.equal(abroad.isError, undefined, abroad.content[0].text);
 });
 
-test('passports are accepted; countries are stored in Spanish', async () => {
+test('passports are accepted; countries are stored as alpha-2 codes', async () => {
   const lead = { id: 1, price: 0, pipeline_id: 10, status_id: 12, custom_fields_values: [] };
   const api = fakeApi(lead);
   const result = await executeTool(api, 'update_lead', {
     id: 1,
-    custom_fields: { 'Nùmero fiscal': 'paa 123456', 'Païs de facturació': 'ES' },
+    custom_fields: { 'Nùmero fiscal': 'paa 123456', 'Païs de facturació': 'España' },
   });
   assert.equal(result.isError, undefined, result.content[0].text);
   assert.deepEqual(api.calls.lead[0][1].custom_fields_values, [
     { field_id: 8, values: [{ value: 'PAA123456' }] },
-    { field_id: 9, values: [{ value: 'España' }] },
+    { field_id: 9, values: [{ value: 'ES' }] },
   ]);
 });
 
@@ -409,13 +412,13 @@ test('a move corrects stored values to their canonical form in the same write', 
       status_id: 11,
       custom_fields_values: [
         { field_id: 2, values: [{ value: 'RM1' }] },
-        { field_id: 9, values: [{ value: 'España' }] },
+        { field_id: 9, values: [{ value: 'ES' }] },
       ],
     },
   ]);
   assert.deepEqual(JSON.parse(moved.content[0].text).corrected['Païs de facturació'], {
     from: 'Espanya',
-    to: 'España',
+    to: 'ES',
   });
 });
 
@@ -506,4 +509,22 @@ test('CODI_PROCEDIMENT from the Eina catalogue, static list as fallback', async 
     if (saved === undefined) delete process.env.EINA_API_KEY;
     else process.env.EINA_API_KEY = saved;
   }
+});
+
+test('contact country fields store alpha-2 codes or are refused', async () => {
+  const api = fakeApi();
+  const ok = await executeTool(api, 'update_contact', {
+    id: 5,
+    custom_fields: { Nacionalitat: 'Marruecos' },
+  });
+  assert.equal(ok.isError, undefined, ok.content[0].text);
+  assert.deepEqual(api.calls.contact[0][1].custom_fields_values, [
+    { field_id: 53, values: [{ value: 'MA' }] },
+  ]);
+  const bad = await executeTool(api, 'update_contact', {
+    id: 5,
+    custom_fields: { Nacionalitat: 'marroquí' },
+  });
+  assert.equal(bad.isError, true);
+  assert.match(bad.content[0].text, /cannot infer an ISO alpha-2/);
 });

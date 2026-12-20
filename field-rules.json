@@ -698,7 +698,7 @@
     },
     "828756": {
       "validate": "country",
-      "note": "Païs de facturació: country name (es/ca/en) or ISO code."
+      "note": "Païs de facturació: stored as ISO 3166-1 alpha-2 code (España -> ES); refused when no code can be inferred."
     },
     "839289": {
       "validate": "province",
@@ -735,6 +735,20 @@
     "843987": {
       "validate": "text",
       "note": "Provisió de fons."
+    }
+  },
+  "contacts": {
+    "Adreça País": {
+      "validate": "country",
+      "note": "Adreça País: stored as ISO 3166-1 alpha-2 code (España -> ES); refused when no code can be inferred."
+    },
+    "Nacionalitat": {
+      "validate": "country",
+      "note": "Nacionalitat: stored as ISO 3166-1 alpha-2 code (España -> ES); refused when no code can be inferred."
+    },
+    "Pais Neixement": {
+      "validate": "country",
+      "note": "Pais Neixement: stored as ISO 3166-1 alpha-2 code (España -> ES); refused when no code can be inferred."
     }
   }
 }
