@@ -4,6 +4,7 @@ import {
   FieldInputError as LeadInputError,
   fold,
   resolveCustomFields,
+  type RawFieldValues,
 } from './field-schema.js';
 
 /**
@@ -148,8 +149,21 @@ async function resolvePipelineAndStatus(api: KommoAPI, args: Args, out: LeadPayl
   if (statusId !== undefined) out.payload.status_id = statusId;
 }
 
-async function applyCustomFields(api: KommoAPI, input: unknown, out: LeadPayload) {
-  const resolved = await resolveCustomFields(api, 'leads', input);
+async function applyCustomFields(
+  api: KommoAPI,
+  input: unknown,
+  out: LeadPayload,
+  leadId: number | undefined,
+) {
+  const resolved = await resolveCustomFields(api, 'leads', input, {
+    ...(leadId !== undefined
+      ? {
+          loadCurrent: async () =>
+            ((await api.getLead(leadId)) as { custom_fields_values?: RawFieldValues })
+              .custom_fields_values,
+        }
+      : {}),
+  });
   if (!resolved) return;
   out.payload.custom_fields_values = resolved.values;
   out.resolved.custom_fields = resolved.applied;
@@ -192,7 +206,12 @@ export async function buildLeadPayload(
   }
 
   await resolvePipelineAndStatus(api, args, out);
-  await applyCustomFields(api, args.custom_fields, out);
+  await applyCustomFields(
+    api,
+    args.custom_fields,
+    out,
+    mode === 'update' && typeof args.id === 'number' ? args.id : undefined,
+  );
 
   const add = tagList(args.tags_to_add, 'tags_to_add');
   const remove = tagList(args.tags_to_remove, 'tags_to_remove');

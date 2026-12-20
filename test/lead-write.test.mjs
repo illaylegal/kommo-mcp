@@ -68,6 +68,9 @@ function fakeApi() {
     async getPipelines() {
       return PIPELINES;
     },
+    async getLead(id) {
+      return { id, price: 0, pipeline_id: 20, status_id: 21 };
+    },
     async updateLead(id, data) {
       calls.update.push([id, data]);
       return { id, updated_at: 1 };

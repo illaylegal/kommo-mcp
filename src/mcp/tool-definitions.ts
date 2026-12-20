@@ -35,11 +35,6 @@ const LEAD_WRITE_PROPERTIES = {
   },
   loss_reason_id: { type: 'number', description: 'Loss reason ID (see get_loss_reasons)' },
   custom_fields: CUSTOM_FIELDS_PROPERTY,
-  ignore_required_fields: {
-    type: 'boolean',
-    description:
-      'Move to a stage even if fields Kommo requires there are empty. Only when the user explicitly accepts it.',
-  },
   tags_to_add: { type: 'array', items: { type: 'string' }, description: 'Tag names to add' },
   tags_to_remove: {
     type: 'array',
@@ -164,14 +159,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: 'move_lead',
     title: 'Mover lead',
     description:
-      'Move a lead to another stage or pipeline. Refused if fields Kommo requires in the target stage are empty; fill them with update_lead (custom_fields + status in one call).',
+      'Move a lead to another stage or pipeline. For a lead with a sale (price > 0) the move is refused while fields Kommo requires in the target stage are empty or invoicing fields are invalid; fix them with update_lead (custom_fields + status in one call).',
     inputSchema: {
       type: 'object',
       properties: {
         lead_id: { type: 'number', description: 'Lead ID' },
         status_id: { type: 'number', description: 'Target stage (status) ID' },
         pipeline_id: { type: 'number', description: 'Target pipeline ID (optional)' },
-        ignore_required_fields: LEAD_WRITE_PROPERTIES.ignore_required_fields,
       },
       required: ['lead_id', 'status_id'],
       additionalProperties: false,

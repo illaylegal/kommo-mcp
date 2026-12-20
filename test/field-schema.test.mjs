@@ -28,6 +28,21 @@ const LEAD_FIELDS = [
   { id: 5, name: 'Presupost total', code: null, type: 'text' },
   { id: 6, name: 'TASES PAGADES', code: null, type: 'checkbox' },
   { id: 7, name: 'DATA PRESENTACIO', code: null, type: 'date_time' },
+  { id: 8, name: 'Nùmero fiscal', code: null, type: 'text' },
+  { id: 9, name: 'Païs de facturació', code: null, type: 'text' },
+  {
+    id: 10,
+    name: 'Personalitat legal',
+    code: null,
+    type: 'select',
+    enums: [
+      { id: 101, value: 'Persona física' },
+      { id: 102, value: 'Persona Jurídica' },
+    ],
+  },
+  { id: 11, name: 'Provincia Facturacio', code: null, type: 'text' },
+  { id: 12, name: 'CP Facturacio', code: null, type: 'text' },
+  { id: 13, name: 'Titular', code: null, type: 'text' },
 ];
 
 const CONTACT_FIELDS = [
@@ -54,7 +69,16 @@ const RULES = {
       allowed: { NOMD17: 'Nómada digital', MOD03A: 'Modificación', RM1: 'Regularización' },
       note: 'Procedure code from the nomenclature',
     },
-    'Presupost total': { format: 'number' },
+    'Presupost total': { format: 'number', min: 0 },
+    Cobrat: { min: 0, max_field: 'Presupost total' },
+    8: {
+      validate: 'tax_id',
+      context: { country: 'Païs de facturació', legal_form: 'Personalitat legal' },
+    },
+    9: { validate: 'country' },
+    11: { validate: 'province', context: { country: '9' } },
+    12: { validate: 'postal_code', context: { country: '9', province: '11' } },
+    Titular: { validate: 'text' },
   },
 };
 
@@ -176,8 +200,14 @@ test('tracking fields are read-only', async () => {
   assert.match(result.content[0].text, /read-only/);
 });
 
-test('stage change is refused while fields required there are empty', async () => {
-  const api = fakeApi();
+test('paid lead: stage move refused while required fields are empty', async () => {
+  const api = fakeApi({
+    id: 1,
+    price: 900,
+    pipeline_id: 10,
+    status_id: 12,
+    custom_fields_values: [],
+  });
   const moved = await executeTool(api, 'move_lead', { lead_id: 1, status_id: 11 });
   assert.equal(moved.isError, true);
   assert.match(moved.content[0].text, /CODI_PROCEDIMENT, ORGANISME/);
@@ -191,22 +221,40 @@ test('stage change is refused while fields required there are empty', async () =
   });
   assert.equal(filled.isError, undefined, filled.content[0].text);
   assert.equal(api.calls.lead.length, 1);
-
-  // Explicit override.
-  const forced = await executeTool(api, 'move_lead', {
-    lead_id: 1,
-    status_id: 11,
-    ignore_required_fields: true,
-  });
-  assert.equal(forced.isError, undefined);
-  assert.deepEqual(api.calls.move, [[1, 11]]);
 });
 
-test('stage without required fields does not read the lead', async () => {
-  const api = fakeApi();
-  await executeTool(api, 'move_lead', { lead_id: 1, status_id: 99 });
-  assert.equal(api.calls.getLead, 0);
-  assert.deepEqual(api.calls.move, [[1, 99]]);
+test('lead with Sale = 0 moves freely', async () => {
+  const api = fakeApi({
+    id: 1,
+    price: 0,
+    pipeline_id: 10,
+    status_id: 12,
+    custom_fields_values: [],
+  });
+  const moved = await executeTool(api, 'move_lead', { lead_id: 1, status_id: 11 });
+  assert.equal(moved.isError, undefined);
+  assert.deepEqual(api.calls.move, [[1, 11]]);
+
+  // ...unless the same call sets a sale.
+  const paid = await executeTool(api, 'update_lead', { id: 1, status_id: 11, price: 500 });
+  assert.equal(paid.isError, true);
+});
+
+test('paid lead: stage move refused while a stored value is invalid', async () => {
+  const api = fakeApi({
+    id: 1,
+    price: 900,
+    pipeline_id: 10,
+    status_id: 12,
+    custom_fields_values: [
+      { field_id: 2, values: [{ value: 'GENERIC_PROCESS' }] },
+      { field_id: 3, values: [{ value: 'ESTRANGERIA', enum_id: 31 }] },
+    ],
+  });
+  const moved = await executeTool(api, 'move_lead', { lead_id: 1, status_id: 11 });
+  assert.equal(moved.isError, true);
+  assert.match(moved.content[0].text, /Invalid values: "CODI_PROCEDIMENT"/);
+  assert.equal(api.calls.move.length, 0);
 });
 
 test('contacts and companies write custom fields too', async () => {
@@ -270,6 +318,76 @@ test('get_custom_fields lists flags and describes one field', async () => {
   assert.deepEqual(detail.required_in_stages, [
     { pipeline: 'Tramitación 2', stage: 'EN TRÁMITE', pipeline_id: 10, status_id: 11 },
   ]);
+});
+
+test('invoicing fields: real values only', async () => {
+  const lead = { id: 1, price: 0, pipeline_id: 10, status_id: 12, custom_fields_values: [] };
+  const bad = async (custom_fields, pattern) => {
+    const api = fakeApi(lead);
+    const result = await executeTool(api, 'update_lead', { id: 1, custom_fields });
+    assert.equal(result.isError, true, JSON.stringify(custom_fields));
+    assert.match(result.content[0].text, pattern);
+    assert.equal(api.calls.lead.length, 0);
+  };
+  await bad({ 'Nùmero fiscal': '12345678A' }, /not a valid Spanish DNI/);
+  await bad({ 'Nùmero fiscal': 'x' }, /placeholder/);
+  await bad(
+    { 'Nùmero fiscal': '12345678Z', 'Personalitat legal': 'Persona Jurídica' },
+    /needs a CIF/,
+  );
+  await bad({ 'CP Facturacio': '08001', 'Provincia Facturacio': 'Girona' }, /belongs to Barcelona/);
+  await bad({ 'CP Facturacio': '99001' }, /not a valid Spanish postal code/);
+  await bad({ 'Provincia Facturacio': 'Paris' }, /not a Spanish province/);
+  await bad({ 'Païs de facturació': 'Atlantis' }, /not a country/);
+  await bad({ Titular: 'test' }, /placeholder/);
+  await bad({ Cobrat: 2000, 'Presupost total': '1500' }, /exceeds Presupost total/);
+  await bad({ Cobrat: -1 }, /below the minimum/);
+
+  const api = fakeApi(lead);
+  const ok = await executeTool(api, 'update_lead', {
+    id: 1,
+    custom_fields: {
+      'Nùmero fiscal': 'b-1234567.4',
+      'Personalitat legal': 'Persona Jurídica',
+      'Païs de facturació': 'Espanya',
+      'Provincia Facturacio': 'Barcelona',
+      'CP Facturacio': '08001',
+      Titular: 'Acme SL',
+      Cobrat: '750',
+      'Presupost total': '1500',
+    },
+  });
+  assert.equal(ok.isError, undefined, ok.content[0].text);
+  const written = api.calls.lead[0][1].custom_fields_values;
+  assert.deepEqual(written[0], { field_id: 8, values: [{ value: 'B12345674' }] });
+
+  // Foreign client: generic tax ID and postal code shapes.
+  const foreign = fakeApi(lead);
+  const abroad = await executeTool(foreign, 'update_lead', {
+    id: 1,
+    custom_fields: {
+      'Païs de facturació': 'Regne Unit',
+      'Nùmero fiscal': 'GB123456789',
+      'CP Facturacio': 'SW1A 1AA',
+    },
+  });
+  assert.equal(abroad.isError, undefined, abroad.content[0].text);
+});
+
+test('changing a related field re-checks stored values', async () => {
+  const api = fakeApi({
+    id: 1,
+    price: 0,
+    pipeline_id: 10,
+    status_id: 12,
+    custom_fields_values: [{ field_id: 8, values: [{ value: '12345678Z' }] }],
+  });
+  const result = await executeTool(api, 'update_lead', {
+    id: 1,
+    custom_fields: { 'Personalitat legal': 'Persona Jurídica' },
+  });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /needs a CIF.*current value/);
 });
 
 test('field rules file is validated', () => {

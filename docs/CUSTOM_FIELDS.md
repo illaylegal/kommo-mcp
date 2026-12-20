@@ -31,13 +31,13 @@ without guessing is returned to the model as an error that names the candidates;
 
 `null` clears a field. Tracking fields (UTMs, ad IDs: type `tracking_data`) are read-only.
 
-## Stages with required fields
+## Stage moves of leads with a sale
 
-Kommo marks fields as required per stage (`required_statuses`), but only its web UI enforces
-it. The MCP enforces it too: `update_lead` with a stage and `move_lead` are refused when a field
-required in the target stage would be empty, listing the fields. Filling them in the same
-`update_lead` call passes. `ignore_required_fields: true` overrides, for when the user explicitly
-accepts it.
+For a lead whose Sale (`price`) is above 0 after the write, `update_lead` with a stage and
+`move_lead` are refused while a field Kommo marks as required in the target stage
+(`required_statuses`, which Kommo enforces only in its web UI) is empty, or while any
+rule-checked field holds an invalid value. The error lists both. Filling or fixing them in the
+same `update_lead` call passes. Leads with Sale = 0 move freely. There is no override.
 
 ## Deployment rules
 
@@ -51,6 +51,20 @@ Conventions Kommo cannot express go in a JSON file named by `KOMMO_FIELD_RULES_F
 - `format: "number"`: a text field that must hold a number.
 - `read_only: true`: never written through the MCP (fields owned by integrations).
 - `note`: guidance shown to the model.
+- `validate`: real-value check, one of
+  - `tax_id`: Spanish DNI, NIE or CIF with checksum (stored without spaces or dots); when
+    `context.country` is not Spain, any 5-20 letter/digit ID. With `context.legal_form`, a
+    company needs a CIF and a natural person a DNI/NIE.
+  - `postal_code`: 5 digits with a valid province prefix in Spain, matching
+    `context.province` when given.
+  - `province`: a Spanish province (Spanish, Catalan or Basque/Galician names) in Spain.
+  - `country`: a country name in Spanish, Catalan or English, or an ISO code.
+  - `text`: refuses placeholders ("x", "-", "test", "n/a", "0000", ...).
+  - `url`: an `https://` link.
+- `context`: related fields of the same entity (ID, name or code) for `validate`. Changing a
+  related field re-checks the stored value it affects.
+- `min`, `min_exclusive`, `max_field`: numeric bounds; `max_field` names another numeric field
+  of the same entity that the value must not exceed (e.g. collected ≤ budget).
 
 `get_custom_fields` shows `read_only`, `required_in_stages` (count), the rule and the number of
 allowed values per field; `get_custom_fields` with `field` returns one field in full, including

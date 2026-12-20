@@ -1,6 +1,13 @@
 import fs from 'node:fs';
 import type { KommoAPI, KommoCustomFieldDefinition, KommoEntityType } from '../kommo-api.js';
 import { parseHiddenFields } from './normalize.js';
+import {
+  runValidator,
+  VALIDATOR_KINDS,
+  ValidationError,
+  type ValidationContext,
+  type ValidatorKind,
+} from './field-validators.js';
 
 /**
  * Schema-aware custom field writes for leads, contacts and companies.
@@ -34,6 +41,15 @@ export interface FieldRule {
   format?: 'number';
   /** Short guidance shown to the model next to the field. */
   note?: string;
+  /** Real-value check, see field-validators.ts. */
+  validate?: ValidatorKind;
+  /** Related fields (ID, name or code) of the same entity used by `validate`. */
+  context?: { country?: string; legal_form?: string; province?: string };
+  /** Numeric bounds (number fields or text with format "number"). */
+  min?: number;
+  min_exclusive?: number;
+  /** Value must not exceed this other numeric field of the same entity. */
+  max_field?: string;
 }
 
 export type FieldRules = Partial<Record<KommoEntityType, Record<string, FieldRule>>>;
@@ -88,6 +104,32 @@ export function parseFieldRules(text: string): FieldRules {
     for (const [name, rule] of Object.entries(fields)) {
       if (!isRecord(rule)) throw new Error(`field rules: ${entity}.${name} must be an object`);
       const { normalize, allowed, strict, read_only, format, note } = rule;
+      const { validate, context, min, min_exclusive, max_field } = rule;
+      if (validate !== undefined && !VALIDATOR_KINDS.includes(validate as ValidatorKind)) {
+        throw new Error(
+          `field rules: ${entity}.${name}.validate must be one of ${VALIDATOR_KINDS.join(', ')}`,
+        );
+      }
+      if (
+        context !== undefined &&
+        (!isRecord(context) ||
+          !Object.entries(context).every(
+            ([key, value]) =>
+              ['country', 'legal_form', 'province'].includes(key) && typeof value === 'string',
+          ))
+      ) {
+        throw new Error(
+          `field rules: ${entity}.${name}.context takes country, legal_form, province (field names)`,
+        );
+      }
+      for (const [key, value] of Object.entries({ min, min_exclusive })) {
+        if (value !== undefined && typeof value !== 'number') {
+          throw new Error(`field rules: ${entity}.${name}.${key} must be a number`);
+        }
+      }
+      if (max_field !== undefined && typeof max_field !== 'string') {
+        throw new Error(`field rules: ${entity}.${name}.max_field must be a field name`);
+      }
       if (normalize !== undefined && !['upper', 'lower', 'trim'].includes(normalize as string)) {
         throw new Error(`field rules: ${entity}.${name}.normalize must be upper, lower or trim`);
       }
@@ -108,6 +150,11 @@ export function parseFieldRules(text: string): FieldRules {
         ...(read_only === true ? { read_only: true } : {}),
         ...(format ? { format: 'number' as const } : {}),
         ...(typeof note === 'string' ? { note } : {}),
+        ...(validate ? { validate: validate as ValidatorKind } : {}),
+        ...(context ? { context: context as FieldRule['context'] } : {}),
+        ...(typeof min === 'number' ? { min } : {}),
+        ...(typeof min_exclusive === 'number' ? { min_exclusive } : {}),
+        ...(typeof max_field === 'string' ? { max_field } : {}),
       };
     }
     rules[entity] = out;
@@ -423,6 +470,7 @@ export async function resolveCustomFields(
   api: KommoAPI,
   entityType: KommoEntityType,
   input: unknown,
+  options: { loadCurrent?: () => Promise<RawFieldValues | undefined> } = {},
 ): Promise<ResolvedCustomFields | undefined> {
   if (input === undefined) return undefined;
   if (!isRecord(input)) {
@@ -447,7 +495,193 @@ export async function resolveCustomFields(
     values.push({ field_id: field.id, values: written });
     applied[field.name] = describeWritten(field, written);
   }
+
+  // Real-value checks that may need related fields (country, legal form, ...).
+  const checks = fieldsToCheck(definitions, rules, entityType, values);
+  if (checks.length > 0) {
+    const needsCurrent = checks.some(
+      ({ field, rule }) =>
+        rule.context || rule.max_field || !values.some((entry) => entry.field_id === field.id),
+    );
+    const current = needsCurrent && options.loadCurrent ? await options.loadCurrent() : undefined;
+    const view = valueView(definitions, current, values);
+    const errors: string[] = [];
+    for (const { field, rule } of checks) {
+      const written = values.find((entry) => entry.field_id === field.id);
+      const result = checkFieldValue(definitions, entityType, field, rule, view);
+      if (typeof result === 'object') {
+        errors.push(written ? result.error : `${result.error} (current value)`);
+        continue;
+      }
+      // Store the canonical form (e.g. tax ID without spaces).
+      if (written && typeof result === 'string' && Array.isArray(written.values)) {
+        const [first] = written.values as Array<Record<string, unknown>>;
+        if (first && typeof first.value === 'string' && first.value !== result) {
+          first.value = result;
+          applied[field.name] = result;
+        }
+      }
+    }
+    if (errors.length > 0) throw new FieldInputError(errors.join(' '));
+  }
   return { values, applied };
+}
+
+export type RawFieldValues = Array<{ field_id?: number; values?: unknown }>;
+
+interface RuleCheck {
+  field: KommoCustomFieldDefinition;
+  rule: FieldRule;
+}
+
+function hasChecks(rule: FieldRule | undefined): rule is FieldRule {
+  return Boolean(
+    rule &&
+    (rule.validate ||
+      (rule.allowed && rule.strict !== false) ||
+      rule.format === 'number' ||
+      rule.min !== undefined ||
+      rule.min_exclusive !== undefined ||
+      rule.max_field !== undefined),
+  );
+}
+
+function referencedKeys(rule: FieldRule): string[] {
+  return [
+    ...(rule.context ? Object.values(rule.context) : []),
+    ...(rule.max_field ? [rule.max_field] : []),
+  ].filter((key): key is string => typeof key === 'string');
+}
+
+/** Written fields with checks, plus fields whose checks depend on a written field. */
+function fieldsToCheck(
+  definitions: KommoCustomFieldDefinition[],
+  rules: FieldRules,
+  entityType: KommoEntityType,
+  written: Array<{ field_id: number }> | undefined,
+): RuleCheck[] {
+  const writtenIds = new Set((written ?? []).map((entry) => entry.field_id));
+  const checks: RuleCheck[] = [];
+  for (const field of definitions) {
+    const rule = ruleFor(rules, entityType, field);
+    if (!hasChecks(rule)) continue;
+    if (written === undefined || writtenIds.has(field.id)) {
+      checks.push({ field, rule });
+      continue;
+    }
+    const dependsOnWrite = referencedKeys(rule).some((key) => {
+      try {
+        return writtenIds.has(findField(definitions, key, entityType).id);
+      } catch {
+        return false;
+      }
+    });
+    if (dependsOnWrite) checks.push({ field, rule });
+  }
+  return checks;
+}
+
+/** Text of each field after the write: written value, else current value. */
+function valueView(
+  definitions: KommoCustomFieldDefinition[],
+  current: RawFieldValues | undefined,
+  written: Array<{ field_id: number; values: unknown }> | undefined,
+): Map<number, string | undefined> {
+  const view = new Map<number, string | undefined>();
+  const first = (values: unknown, field: KommoCustomFieldDefinition | undefined) => {
+    if (!Array.isArray(values) || values.length === 0) return undefined;
+    const item = values[0] as Record<string, unknown>;
+    if (typeof item.enum_id === 'number' && item.value === undefined) {
+      return field?.enums?.find((option) => option.id === item.enum_id)?.value;
+    }
+    const value = item.value;
+    return value === undefined || value === null || value === '' ? undefined : String(value);
+  };
+  for (const entry of current ?? []) {
+    if (typeof entry.field_id !== 'number') continue;
+    const field = definitions.find((item) => item.id === entry.field_id);
+    view.set(entry.field_id, first(entry.values, field));
+  }
+  for (const entry of written ?? []) {
+    const field = definitions.find((item) => item.id === entry.field_id);
+    view.set(entry.field_id, entry.values === null ? undefined : first(entry.values, field));
+  }
+  return view;
+}
+
+/** Canonical text when valid (undefined when empty), or {error}. */
+function checkFieldValue(
+  definitions: KommoCustomFieldDefinition[],
+  entityType: KommoEntityType,
+  field: KommoCustomFieldDefinition,
+  rule: FieldRule,
+  view: Map<number, string | undefined>,
+): string | undefined | { error: string } {
+  const text = view.get(field.id);
+  if (text === undefined) return undefined; // empty: presence is the stage check's job
+  const related = (key: string | undefined) =>
+    key === undefined ? undefined : view.get(findField(definitions, key, entityType).id);
+  let canonical: string = text;
+  try {
+    if (rule.allowed && rule.strict !== false) {
+      const wanted = fold(text);
+      if (!allowedEntries(rule).some(([value]) => fold(value) === wanted)) {
+        throw new ValidationError(`"${text}" is not an allowed value.`);
+      }
+    }
+    if (rule.format === 'number' && parseNumber(text) === undefined) {
+      throw new ValidationError(`"${text}" is not a number.`);
+    }
+    if (rule.validate) {
+      const context: ValidationContext = {
+        country: related(rule.context?.country),
+        legalForm: related(rule.context?.legal_form),
+        province: related(rule.context?.province),
+      };
+      canonical = runValidator(rule.validate, text, context);
+    }
+    if (rule.min !== undefined || rule.min_exclusive !== undefined || rule.max_field) {
+      const number = parseNumber(text);
+      if (number === undefined) throw new ValidationError(`"${text}" is not a number.`);
+      if (rule.min !== undefined && number < rule.min) {
+        throw new ValidationError(`${number} is below the minimum ${rule.min}.`);
+      }
+      if (rule.min_exclusive !== undefined && number <= rule.min_exclusive) {
+        throw new ValidationError(`must be greater than ${rule.min_exclusive}.`);
+      }
+      if (rule.max_field) {
+        const other = findField(definitions, rule.max_field, entityType);
+        const limit = parseNumber(view.get(other.id));
+        if (limit !== undefined && number > limit) {
+          throw new ValidationError(`${number} exceeds ${other.name} (${limit}).`);
+        }
+      }
+    }
+  } catch (error) {
+    if (error instanceof ValidationError) return { error: `"${field.name}": ${error.message}` };
+    throw error;
+  }
+  return canonical;
+}
+
+/**
+ * Every rule-checked field of an entity whose value (after the write) is not
+ * valid, e.g. before a paid lead moves stage.
+ */
+export function invalidRuleValues(
+  definitions: KommoCustomFieldDefinition[],
+  entityType: KommoEntityType,
+  current: RawFieldValues | undefined,
+  written: Array<{ field_id: number; values: unknown }> | undefined,
+  rules: FieldRules = currentFieldRules(),
+): string[] {
+  const view = valueView(definitions, current, written);
+  const errors: string[] = [];
+  for (const { field, rule } of fieldsToCheck(definitions, rules, entityType, undefined)) {
+    const result = checkFieldValue(definitions, entityType, field, rule, view);
+    if (typeof result === 'object') errors.push(result.error);
+  }
+  return errors;
 }
 
 function describeWritten(field: KommoCustomFieldDefinition, written: unknown): unknown {

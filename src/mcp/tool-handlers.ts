@@ -19,7 +19,9 @@ import { compactDefinitions, readableCustomFields } from './custom-fields.js';
 import {
   currentFieldRules,
   describeField,
+  invalidRuleValues,
   missingRequiredFields,
+  type RawFieldValues,
   resolveCustomFields,
   visibleDefinitions,
 } from './field-schema.js';
@@ -185,7 +187,20 @@ async function contactOrCompanyPayload(
     data.responsible_user_id = user.id;
     resolved.responsible_user = user;
   }
-  const fields = await resolveCustomFields(kommoAPI, entityType, args?.custom_fields);
+  const id = typeof args?.id === 'number' ? args.id : undefined;
+  const fields = await resolveCustomFields(kommoAPI, entityType, args?.custom_fields, {
+    ...(id !== undefined
+      ? {
+          loadCurrent: async () => {
+            const entity =
+              entityType === 'contacts'
+                ? await kommoAPI.getContact(id)
+                : await kommoAPI.getCompany(id);
+            return (entity as { custom_fields_values?: RawFieldValues }).custom_fields_values;
+          },
+        }
+      : {}),
+  });
   if (fields) {
     data.custom_fields_values = fields.values;
     resolved.custom_fields = fields.applied;
@@ -194,26 +209,20 @@ async function contactOrCompanyPayload(
 }
 
 /**
- * Refuses a stage change that would leave fields empty that Kommo requires in
- * the target stage (the Kommo UI blocks it; the API does not). The caller can
- * pass ignore_required_fields=true after confirming with the user.
+ * Stage gate for leads with a sale (price > 0 after the write): the move is
+ * refused while a field Kommo requires in the target stage is empty (Kommo
+ * enforces that only in its web UI) or while a rule-checked field (tax ID,
+ * billing address, amounts, procedure code) holds an invalid value.
+ * Leads with Sale = 0 move freely.
  */
-async function requiredFieldsCheck(
+async function stageGate(
   kommoAPI: KommoAPI,
-  args: Record<string, unknown> | undefined,
   payload: Record<string, unknown>,
   leadId: number | undefined,
 ): Promise<McpToolResult | undefined> {
   const statusId = payload.status_id;
-  if (typeof statusId !== 'number' || args?.ignore_required_fields === true) return undefined;
+  if (typeof statusId !== 'number') return undefined;
   if (typeof kommoAPI.getCustomFields !== 'function') return undefined;
-  const definitions = visibleDefinitions(await kommoAPI.getCustomFields('leads'));
-  // Only read the lead when some field is required in that stage at all.
-  if (
-    !definitions.some((field) => field.required_statuses?.some((s) => s.status_id === statusId))
-  ) {
-    return undefined;
-  }
   const current = leadId !== undefined ? await kommoAPI.getLead(leadId) : undefined;
   const pipelineId =
     typeof payload.pipeline_id === 'number' ? payload.pipeline_id : current?.pipeline_id;
@@ -221,18 +230,29 @@ async function requiredFieldsCheck(
   if (current && current.status_id === statusId && current.pipeline_id === pipelineId) {
     return undefined;
   }
+  const price = typeof payload.price === 'number' ? payload.price : (current?.price ?? 0);
+  if (!(price > 0)) return undefined;
+
+  const definitions = visibleDefinitions(await kommoAPI.getCustomFields('leads'));
+  const currentValues = (current as { custom_fields_values?: RawFieldValues } | undefined)
+    ?.custom_fields_values;
+  const written = payload.custom_fields_values as
+    Array<{ field_id: number; values: unknown }> | undefined;
   const missing = missingRequiredFields(
     definitions,
     { statusId, ...(typeof pipelineId === 'number' ? { pipelineId } : {}) },
-    (current as { custom_fields_values?: Array<{ field_id?: number; values?: unknown }> })
-      ?.custom_fields_values ?? undefined,
-    payload.custom_fields_values as Array<{ field_id: number; values: unknown }> | undefined,
+    currentValues ?? undefined,
+    written,
   );
-  if (missing.length === 0) return undefined;
+  const invalid = invalidRuleValues(definitions, 'leads', currentValues ?? undefined, written);
+  if (missing.length === 0 && invalid.length === 0) return undefined;
   return errorResult(
-    `Not changed: the target stage requires these fields, which would be empty: ${missing.join(', ')}. ` +
-      'Fill them via custom_fields in the same call (update_lead), or pass ignore_required_fields=true ' +
-      'only if the user explicitly accepts moving the lead without them.',
+    [
+      `Not moved: this lead has a sale (${price}), so the target stage needs complete, valid data.`,
+      ...(missing.length > 0 ? [`Empty required fields: ${missing.join(', ')}.`] : []),
+      ...(invalid.length > 0 ? [`Invalid values: ${invalid.join(' ')}`] : []),
+      'Fix them via custom_fields in the same update_lead call, with real values from the user.',
+    ].join(' '),
   );
 }
 
@@ -305,7 +325,7 @@ export async function executeTool(
       if (typeof name !== 'string') return errorResult('Requer name (texto).');
       return withLeadInput(async () => {
         const input = await buildLeadPayload(kommoAPI, args ?? {}, 'create');
-        const blocked = await requiredFieldsCheck(kommoAPI, args, input.payload, undefined);
+        const blocked = await stageGate(kommoAPI, input.payload, undefined);
         if (blocked) return blocked;
         const lead = await kommoAPI.createLead(input.payload as Partial<KommoLead>);
         return textResult({ lead, resolved: input.resolved });
@@ -320,7 +340,7 @@ export async function executeTool(
         if (Object.keys(input.payload).length === 0 && input.links.length === 0) {
           return errorResult('Nothing to update: give at least one field besides id.');
         }
-        const blocked = await requiredFieldsCheck(kommoAPI, args, input.payload, id);
+        const blocked = await stageGate(kommoAPI, input.payload, id);
         if (blocked) return blocked;
         const lead =
           Object.keys(input.payload).length > 0
@@ -345,9 +365,8 @@ export async function executeTool(
       if (typeof leadId !== 'number' || typeof statusId !== 'number') {
         return errorResult('Requires lead_id and status_id (numbers).');
       }
-      const blocked = await requiredFieldsCheck(
+      const blocked = await stageGate(
         kommoAPI,
-        args,
         { status_id: statusId, ...(pipelineId ? { pipeline_id: pipelineId } : {}) },
         leadId,
       );
