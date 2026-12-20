@@ -46,7 +46,7 @@ are corrected in the same write, and the result lists them under `corrected`.
 ## Deployment rules
 
 Conventions Kommo cannot express go in a JSON file named by `KOMMO_FIELD_RULES_FILE`
-(template: `field-rules.example.json`; re-read on change, no restart). Per entity
+(`field-rules.json` in this repository; re-read on change, no restart). Per entity
 (`leads`, `contacts`, `companies`) and field (ID, name or code):
 
 - `normalize`: `upper`, `lower` or `trim`, applied to text before validation.
@@ -80,4 +80,4 @@ Conventions Kommo cannot express go in a JSON file named by `KOMMO_FIELD_RULES_F
 allowed values per field; `get_custom_fields` with `field` returns one field in full, including
 allowed values with labels and the stages where it is required, by name.
 
-Keep the deployment's rules file out of the repository when it describes internal catalogues.
+Illay's rules are versioned in `field-rules.json` at the repository root, keyed by field ID (the account's field schema is stable), and Docker Compose mounts it by default.

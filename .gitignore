@@ -111,4 +111,3 @@ coverage/
 # Staff registry with per-user Kommo tokens
 staff.json
 domain-notes.md
-field-rules.json

@@ -20,7 +20,7 @@ import {
  *    (tracking_data such as UTMs and ad IDs).
  * 2. Optional deployment rules (KOMMO_FIELD_RULES_FILE, JSON) for conventions
  *    Kommo cannot express, e.g. a free-text field that must hold a code from
- *    an internal nomenclature, in upper case. See field-rules.example.json.
+ *    an internal nomenclature, in upper case. See field-rules.json.
  *
  * Every lookup uses the caller's own Kommo client; nothing leaves for any
  * other host. Anything that cannot be resolved without guessing raises a

@@ -57,5 +57,5 @@ configs:
   domain_notes:
     file: ${KOMMO_MCP_DOMAIN_NOTES_FILE:-./domain-notes.md}
   field_rules:
-    # The example file holds only "$example" entries, so it changes nothing.
-    file: ${KOMMO_MCP_FIELD_RULES_FILE:-./field-rules.example.json}
+    # Illay's rules, versioned in the repo (docs/CUSTOM_FIELDS.md).
+    file: ${KOMMO_MCP_FIELD_RULES_FILE:-./field-rules.json}
